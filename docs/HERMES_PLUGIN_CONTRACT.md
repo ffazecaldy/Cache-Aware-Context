@@ -186,20 +186,42 @@ Fail-open: every telemetry write is wrapped; a store error is logged at debug an
   which is why token telemetry must live in a context engine.
 - `ctx.register_tool(name, toolset, schema, handler, check_fn=None, requires_env=None, is_async=False, ...)`.
 
-## 3. Memory provider plugin — contract reserved for Phase 2 (hybrid retrieval)
+## 3. Memory provider plugin — contract implemented by Phase 2 (`cache-aware-memory`)
 
 ABC `agent/memory_provider.py:127 MemoryProvider`: abstract `name` (L152), `is_available()` (L159),
-`initialize(session_id, **kwargs)` (L163; kwargs `hermes_home, platform`, maybe `agent_context, agent_identity,
-parent_session_id, user_id, resumed, message_count, notice_callback`), `get_tool_schemas()` (L218). Key hooks:
+`initialize(session_id, **kwargs)` (L163), `get_tool_schemas()` (L218). Key hooks:
 `prefetch(query, *, session_id="") -> str` (L197), `queue_prefetch` (L202), `sync_turn(user_content,
 assistant_content, *, session_id="", messages=None, turn_author=None)` (L210), `handle_tool_call` (L222),
 `shutdown` (L226), `on_turn_start` (L231), `on_session_end(messages)` (L250), `on_session_switch` (L253),
 `on_pre_compress(messages) -> str` (L261), `on_delegation` (L265), `on_memory_write` (L279), `get_config_schema`
 (L268). One external provider at a time, selected by `memory.provider` (sentinels `""/default/builtin/built-in/none`
-= core store, L37). Discovery `plugins/memory/__init__.py`: bundled `plugins/memory/<name>/` → `$HERMES_HOME/plugins/<name>/`
-→ `./.hermes/plugins/<name>/` (opt-in `HERMES_ENABLE_PROJECT_PLUGINS`) → entry points `hermes_agent.memory_providers`;
-**bundled-first** precedence. New instances per agent (`register(ctx)` constructs one), background work via
-`spawn_context_thread` (L22). Policy: new providers ship as standalone repos (`plugins/AGENTS.md`).
+= core store, L37).
+
+Loader — `plugins/memory/__init__.py` (verified through the real loader, see §9):
+
+| Rule | Where |
+|---|---|
+| Directory heuristic: `__init__.py` (first 8 KB) mentions `register_memory_provider` or `MemoryProvider`, with an AST fallback | `_is_memory_provider_dir` L67, `_defines_memory_provider` L81 |
+| Resolution: bundled → `$HERMES_HOME/plugins/<name>/` → project dir → entry point | `find_provider_dir` L149 |
+| Listing for pickers: `(name, description, available)` | `discover_memory_providers` L200 |
+| `load_memory_provider(name, *, register_skills=None, manager=None)` → instance or `None`; refuses `plugins.disabled` | L222-254 |
+| Load: `register(ctx)` via `_ProviderCollector.collect` → `ctx.register_memory_provider(provider)`; else a module-level `MemoryProvider` subclass. User providers load under the synthetic namespace `_hermes_user_memory.<name>__source_<sha16>` (observed) | `_load_provider_from_dir` L378, `_ProviderCollector` L446, `register_memory_provider` L506 |
+
+Host behaviour the provider must respect:
+
+- `initialize` kwargs (`agent/agent_init_memory_provider.py:96-150`): `session_id`, `platform`,
+  `hermes_home=str(get_hermes_home())`, `agent_context` (`"primary"` | `"cron"` | `"subagent"` | `"flush"` —
+  non-primary contexts skip writes), optional `parent_session_id`, `warning_callback`/`status_callback` (CLI),
+  `notice_callback`, `resumed`, `message_count`, `session_title`.
+- Tool registration (`agent/memory_manager.py:303-345`): a provider tool whose name is in `_HERMES_CORE_TOOLS`
+  is ignored with a warning ("rename the provider's tool to something unique"); a duplicate provider tool name is
+  ignored. Hence `cache_memory_search` / `cache_memory_add`.
+- Invocation sites: `prefetch` (L382 synchronous, L390 background), `sync_turn` (L493, secret-scrubbed content),
+  `handle_tool_call(name, args, **kwargs)` (L630), `on_session_end(redacted)` (L662), `on_pre_compress(messages, **kwargs)`
+  (L760), `shutdown` (L912), `bind_store` (L993). `recall_status()` feeds the recall indicator (L434).
+
+Policy: new providers ship as standalone repos (`plugins/AGENTS.md`); background work must go through
+`agent.memory_provider.spawn_context_thread` inside Hermes.
 
 ## 4. Session storage schema (read-only knowledge for later phases)
 
@@ -225,8 +247,39 @@ Our Phase 1 telemetry never touches `state.db`; it keeps its own DB under `%LOCA
 
 ## 6. Open items / not verified
 
-- Behaviour under `plugins.isolation: host` (remote proxy engine) — untested; the user's home runs `in_process`.
+- Behaviour under `plugins.isolation: host` (remote proxy engine/provider) — untested; the user's home runs `in_process`.
 - Exact `cache_read_tokens` values reported by z.ai for GLM-5.4 (`chat_completions`): the normalizer accepts
   `prompt_tokens_details.cached_tokens`; whether the provider populates it is what the Phase 1 baseline will show.
+  **No live baseline yet** — see `docs/PHASE1_BASELINE_NOTES.md` (the live session predated the config change;
+  a gateway restart + new session is required).
 - `on_turn_complete` coverage is best-effort by contract (abnormal exits skip it); Phase 1 relies on
   `on_turn_snapshot`, which fires from the same finalization seam.
+
+## 7. Bootstrap facts that bit (verified)
+
+- In-process plugins run in the per-data-root isolated runtime (`installs/<id>/environments/<hash>/venv`,
+  Python 3.14.9, numpy 2.5.5), not in `hermes-agent/venv` (3.11, stale dist metadata).
+- A process that sets `HERMES_HOME` to a different data root and imports Hermes is re-launched into a freshly
+  provisioned interpreter (`hermes_cli/venv_sync.py` `_prepare_borrowed_launch`). Scripts must set
+  `HERMES_DISABLE_LAZY_INSTALLS=1` and `sys._hermes_relaunched = True` before importing Hermes.
+- The gateway's cached-agent signature excludes `context.engine`; config changes need `/restart` + a new session.
+- `plugin.yaml` `kind: exclusive` keeps the general plugin scanner from importing a context engine / memory
+  provider as a standalone plugin (the source-marker coercion does not recognise context engines).
+
+## 8. How Cache-Aware-Context Phase 2 maps onto this contract (`plugin/memory_provider.py`)
+
+| Host call | Provider response | Effect |
+|---|---|---|
+| `initialize(session_id, **kw)` | read `hermes_home`, `platform`, `agent_context`; `writes = context == "primary"`; open `HybridEngine` at `%LOCALAPPDATA%\cache-aware-context\memory.db` (`CACHE_AWARE_MEMORY_DB`), embedder from env or hashed fallback | index loaded (chunks + BM25 + int8 vectors) |
+| `sync_turn(user, assistant)` | chunk the turn, dedupe by hash, `add_chunks(source="turn")` | recallable after compaction |
+| `on_pre_compress(messages)` | index user/assistant rows about to be compacted (`source="compressed"`) | nothing lost to the summary |
+| `prefetch(query)` | trivial prompts → ""; else hybrid top-3 → `<memory provider="cache-aware-memory">` block (≤1500 chars); `recall_status()` | context injected next turn |
+| `handle_tool_call("cache_memory_search"/"cache_memory_add")` | JSON string; never raises | agent-callable recall / notes |
+| `on_session_end` / `shutdown` | `engine.save()`; `shutdown` closes | persisted (WAL SQLite) |
+
+## 9. Verification record
+
+`scripts/verify_hermes_load.py` deploys both plugins into a temp `HERMES_HOME` and drives them through the real
+loaders: **55/55 checks** on the Hermes runtime (Python 3.14.9, numpy 2.5.5) and on the dev venv (3.11.15),
+including `hermes plugins validate` → "Validation passed" for both directories and the general scanner listing
+both as `exclusive` / not enabled.

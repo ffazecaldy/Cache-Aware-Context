@@ -1,31 +1,48 @@
-"""Install the Phase 1 plugin into a Hermes home.
+"""Install the Hermes plugins into a Hermes home.
 
-Hermes discovers user context engines in ``$HERMES_HOME/plugins/<name>/`` when ``context.engine``
-names them (plugins/context_engine/__init__.py). Under the default ``plugins.isolation: in_process``
-the plugin is imported *inside* the Hermes process from Hermes's own venv, so the plugin directory
-must be self-contained: ``deploy`` vendors a copy of ``cache_aware_context`` next to a thin
-``__init__.py`` whose ``register(ctx)`` calls ``ctx.register_context_engine(...)``.
+Hermes discovers user plugins in ``$HERMES_HOME/plugins/<name>/`` and activates them by config key,
+not by import: ``context.engine: cache-aware-telemetry`` (the Phase 1 context engine) and
+``memory.provider: cache-aware-memory`` (the Phase 2 memory provider). Under the default
+``plugins.isolation: in_process`` a plugin is imported *inside* the Hermes process from Hermes's own
+runtime, so each plugin directory must be self-contained: ``deploy`` vendors a copy of
+``cache_aware_context`` next to a thin ``__init__.py`` whose ``register(ctx)`` calls the loader's
+registration method (``register_context_engine`` / ``register_memory_provider``).
 
-Re-run ``deploy`` after changing the package (the copy is refreshed in place).
+Re-run ``deploy`` after changing the package (the copies are refreshed in place). Nothing is written to
+``config.yaml``: activation is a separate, explicit step.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from .engine import ENGINE_NAME
-
-#: Directory name under ``$HERMES_HOME/plugins/``; also the ``context.engine`` value.
-PLUGIN_DIR_NAME = ENGINE_NAME
-PLUGIN_NAME = PLUGIN_DIR_NAME
-#: Must appear in the deployed ``__init__.py`` so the loader recognises a context engine directory.
-MARKER = "register_context_engine"
+from .memory_provider import PROVIDER_NAME
 
 
 class DeployError(RuntimeError):
     """Refused to overwrite a plugin directory that is not ours."""
+
+
+@dataclass(frozen=True)
+class PluginSpec:
+    name: str                 # directory name and config value
+    config_key: str           # "context.engine" / "memory.provider"
+    template_dir: str         # package subdirectory holding __init__.py + plugin.yaml
+    marker: str               # must appear in the deployed __init__.py (loader heuristic)
+
+
+ENGINE_PLUGIN = PluginSpec(ENGINE_NAME, "context.engine", "hermes_plugin", "register_context_engine")
+MEMORY_PLUGIN = PluginSpec(PROVIDER_NAME, "memory.provider", "hermes_plugin/memory", "register_memory_provider")
+PLUGINS: tuple[PluginSpec, ...] = (ENGINE_PLUGIN, MEMORY_PLUGIN)
+
+#: Backwards-compatible aliases for the Phase 1 engine plugin.
+PLUGIN_DIR_NAME = ENGINE_NAME
+PLUGIN_NAME = ENGINE_DIR_NAME = ENGINE_NAME
+MARKER = ENGINE_PLUGIN.marker
 
 
 def package_source_dir() -> Path:
@@ -43,51 +60,51 @@ def resolve_hermes_home(hermes_home: str | Path | None = None) -> Path:
     return Path.home() / ".hermes"
 
 
-def plugin_target_dir(hermes_home: str | Path | None = None) -> Path:
-    return resolve_hermes_home(hermes_home) / "plugins" / PLUGIN_DIR_NAME
+def plugin_target_dir(hermes_home: str | Path | None = None, spec: PluginSpec = ENGINE_PLUGIN) -> Path:
+    return resolve_hermes_home(hermes_home) / "plugins" / spec.name
 
 
-def _is_ours(init_file: Path) -> bool:
+def _is_ours(init_file: Path, marker: str) -> bool:
     try:
-        return MARKER in init_file.read_text(encoding="utf-8-sig")
+        return marker in init_file.read_text(encoding="utf-8-sig")
     except OSError:
         return False
 
 
-def deploy(hermes_home: str | Path | None = None, *, force: bool = False) -> Path:
-    """Copy the plugin into ``$HERMES_HOME/plugins/cache-aware-telemetry/`` and return that path."""
+def deploy_one(spec: PluginSpec, hermes_home: str | Path | None = None, *, force: bool = False) -> Path:
+    """Copy one plugin into ``$HERMES_HOME/plugins/<name>/`` and return that path."""
     src_pkg = package_source_dir()
-    target = plugin_target_dir(hermes_home)
+    target = plugin_target_dir(hermes_home, spec)
     init_file = target / "__init__.py"
-    if init_file.exists() and not _is_ours(init_file) and not force:
-        raise DeployError(
-            f"{target} exists and is not a {PLUGIN_DIR_NAME} plugin; pass force=True to replace it"
-        )
-    template_dir = src_pkg / "hermes_plugin"
+    if init_file.exists() and not _is_ours(init_file, spec.marker) and not force:
+        raise DeployError(f"{target} exists and is not a {spec.name} plugin; pass force=True to replace it")
+    template_dir = src_pkg / spec.template_dir
     target.mkdir(parents=True, exist_ok=True)
     pkg_copy = target / "cache_aware_context"
     if pkg_copy.exists():
         shutil.rmtree(pkg_copy)
-    shutil.copytree(
-        src_pkg, pkg_copy,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "hermes_plugin"),
-    )
+    shutil.copytree(src_pkg, pkg_copy, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "hermes_plugin"))
     shutil.copyfile(template_dir / "__init__.py", init_file)
     shutil.copyfile(template_dir / "plugin.yaml", target / "plugin.yaml")
     return target
 
 
-def enable_instructions(hermes_home: str | Path | None = None) -> str:
-    """Exact commands that activate the deployed plugin (config change only; takes effect next session)."""
+def deploy(hermes_home: str | Path | None = None, *, force: bool = False, specs: tuple[PluginSpec, ...] = PLUGINS) -> list[Path]:
+    """Install every plugin in ``specs`` (default: engine + memory). Returns the deployed directories."""
+    return [deploy_one(spec, hermes_home, force=force) for spec in specs]
+
+
+def enable_instructions(hermes_home: str | Path | None = None, *, specs: tuple[PluginSpec, ...] = PLUGINS) -> str:
+    """Exact commands that activate the deployed plugins (config only; take effect after a gateway/app restart)."""
     home = resolve_hermes_home(hermes_home)
     config = home / "config.yaml"
-    return (
-        f"1) Activate (one line in {config}):\n"
-        f"     hermes config set context.engine {PLUGIN_NAME}\n"
-        f"   or edit the file and add:\n"
-        f"     context:\n"
-        f"       engine: {PLUGIN_NAME}\n"
-        f"2) Start a new session (CLI: /reset or relaunch; Desktop: new chat) and use Hermes normally.\n"
-        f"3) Read the baseline:  cache-aware-context report   (or: python -m cache_aware_context report)\n"
-        f"4) Revert any time:    hermes config set context.engine compressor"
-    )
+    lines = [f"1) Activate — edit {config} (or use `hermes config set`):"]
+    for spec in specs:
+        lines.append(f"     hermes config set {spec.config_key} {spec.name}")
+    lines += [
+        "2) Restart the gateway or Desktop app so long-running agents are rebuilt, then start a NEW session.",
+        "3) Read the Phase 1 baseline:  cache-aware-context report",
+        "4) Query the memory index:     cache-aware-context search \"<query>\"",
+        f"5) Revert any time:            hermes config set context.engine compressor   /   hermes config set memory.provider builtin",
+    ]
+    return "\n".join(lines)

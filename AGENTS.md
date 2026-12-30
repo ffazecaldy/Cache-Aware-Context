@@ -26,7 +26,8 @@
   knapsack packing, DAG pruning, loop detection) are implemented from scratch.
 - Packaging: `pyproject.toml` with `src/` layout (`src/cache_aware_context/`), package name `cache-aware-context`,
   import name `cache_aware_context`. Virtualenv `.venv/` (Python 3.11) inside the project directory.
-- Phase 1 runtime code must stay stdlib-only: it runs inside the Hermes process (see below).
+- Phase 1 runtime code stays stdlib-only; Phase 2 (`retrieval/`) may use `numpy` only. Both run inside the
+  Hermes process (see below) — never add a dependency without checking it exists in the Hermes runtime.
 - Do not guess Hermes interfaces. The verified contract is in `docs/HERMES_PLUGIN_CONTRACT.md`; the
   read-only source is `C:\Users\Admin\AppData\Local\hermes\hermes-agent`. Update the doc when you verify
   something new; cite file and line.
@@ -49,23 +50,30 @@
 # in the project directory
 uv venv --python 3.11 .venv                                   # once
 uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dependency changes
-.venv/Scripts/python.exe -m pytest                            # unit suite (69 tests)
+.venv/Scripts/python.exe -m pytest                            # unit suite (167 tests)
 
-# deploy the plugin into a Hermes home (self-contained copy; re-run after code changes)
+# deploy BOTH plugins into a Hermes home (self-contained copies; re-run after code changes; config untouched)
 .venv/Scripts/python.exe -m cache_aware_context deploy          # default: $HERMES_HOME
 .venv/Scripts/python.exe -m cache_aware_context deploy --hermes-home "<path>"
 
-# enable (config only, takes effect on the next session):  hermes config set context.engine cache-aware-telemetry
-# read the baseline
+# enable (config only; gateway/app restart + NEW session required — the engine is chosen per agent build):
+#   hermes config set context.engine cache-aware-telemetry   ·   hermes config set memory.provider cache-aware-memory
+# read the baseline / use the hybrid memory
 .venv/Scripts/python.exe -m cache_aware_context report [--json] [--limit N]
+.venv/Scripts/python.exe -m cache_aware_context index <path> [--include py,md] [--exclude tests,*.pb]
+.venv/Scripts/python.exe -m cache_aware_context search "<query>" [--k 10] [--mode hybrid|bm25|vector] [--json]
 
-# end-to-end check through the REAL Hermes loader (read-only on Hermes; temp HERMES_HOME)
+# benchmarks (Hermes runtime recommended: Python 3.14.9 / numpy 2.5.5)
+.venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000 --out docs/BENCHMARKS_PHASE2.md
+
+# end-to-end check through the REAL Hermes loaders (read-only on Hermes; temp HERMES_HOME): 55/55 checks
 "<HERMES runtime python>" scripts/verify_hermes_load.py --hermes-src "C:\Users\Admin\AppData\Local\hermes\hermes-agent"
 ```
 
 ## Definition of done for a session
 
 1. `pytest` passes 100 %.
-2. `scripts/verify_hermes_load.py` passes when the plugin surface changed.
-3. Docs updated if behaviour or a verified fact changed (`ARCHITECTURE.md`, `docs/HERMES_PLUGIN_CONTRACT.md`).
+2. `scripts/verify_hermes_load.py` passes (both plugins) when the plugin surface changed, on the Hermes runtime.
+3. Docs updated if behaviour or a verified fact changed (`ARCHITECTURE.md`, `docs/HERMES_PLUGIN_CONTRACT.md`,
+   `docs/BENCHMARKS_PHASE2.md` when retrieval code changes).
 4. Pre-push verification done, conventional commit, pushed to `origin main`.

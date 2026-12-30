@@ -1,0 +1,8 @@
+name: cache-aware-memory
+version: "0.2.0"
+description: "Local hybrid memory provider (from-scratch BM25 + int8-quantized vector index + Reciprocal Rank Fusion) that indexes turns and compressed context and recalls them via prefetch and cache_memory_* tools. Activate with memory.provider: cache-aware-memory."
+author: ffazecaldy
+# Own discovery (plugins/memory), one active provider selected via `memory.provider`;
+# the general plugin scanner must not import it as a standalone plugin.
+kind: exclusive
+provides_hooks: []

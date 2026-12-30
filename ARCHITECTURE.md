@@ -18,7 +18,7 @@ The Hermes contract every phase builds on is verified, not assumed: see
 4. **Deterministic and offline-testable.** Hashes, packing and fusion are pure functions with unit tests;
    the only integration point (the Hermes loader) is exercised by a dedicated script.
 
-## Phase 1 — telemetry pass-through (this repository, done)
+## Phase 1 — telemetry pass-through (done)
 
 ```
 Hermes host (agent_init / turn_request_assembly / turn_usage / conversation_loop / context_engine.host)
@@ -83,22 +83,43 @@ $HERMES_HOME/plugins/cache-aware-telemetry/
 Activation is a config change only: `context.engine: cache-aware-telemetry`. The general plugin scanner
 lists it as `exclusive` / not enabled and never imports it as a standalone plugin (verified).
 
-## Phase 2 — hybrid retrieval engine (next)
+## Phase 2 — hybrid retrieval engine (done, `src/cache_aware_context/retrieval/`)
 
-From scratch, no vector DB:
+From scratch, no vector DB, no RAG framework:
 
-- **BM25** inverted index built in Python: tokenizer → postings (SQLite table or in-memory dict) →
-  `idf`/`tf` scoring with `k1=1.2, b=0.75`; deterministic; persisted as BLOB/JSON per corpus.
-- **Dense index, int8-quantized**: vectors L2-normalised, scaled per vector (or per corpus), stored as
-  `int8` BLOBs; similarity = integer matmul in `numpy` (int8 × int8 → int32) with the scale factors
-  re-applied; exact up to quantisation error; brute-force matmul is the reference implementation,
-  chunked for memory.
-- **Reciprocal Rank Fusion**: `score(d) = Σ_i 1 / (60 + rank_i(d))` over BM25 and dense rankings.
-- **Benchmarks**: synthetic corpus/queries; recall@k vs exact brute force, p50/p95 latency, index size.
-- **Integration seams** (already in the contract): `select_context()` for request replacement,
-  `get_tool_schemas()/handle_tool_call()` for agent-callable search, and a `MemoryProvider`
-  (`prefetch()` / `sync_turn()`) for cross-session recall. Embedding acquisition is a design decision
-  to make explicitly (local model vs provider API) — never implicit network calls.
+```
+HybridEngine (hybrid.py)  ── owns SQLite (WAL) ── chunks · bm25_docs · vectors · engine_meta
+  ├── Chunker (chunker.py)        structure-aware: markdown by headings (breadcrumbs), code by def/class boundaries
+  │                               (nested defs stay in the parent; methods of an oversized class become chunks),
+  │                               line windows with overlap; path + line range + sha1 content hash (dedupe)
+  ├── BM25Index (bm25.py)         exact BM25, k1=1.5 b=0.75; term -> {doc: tf} postings + per-doc term counts;
+  │                               incremental add/update/delete; length normalisers rebuilt lazily; one compact
+  │                               row per doc in SQLite (packed term/tf lists), index rebuilt on load
+  ├── Int8VectorIndex (vector_index.py)  per-vector symmetric int8 quantisation (scale = max|v|/127), cosine via
+  │                               int32 integer matmul (chunked, bounded temporaries) * scales / de-quantised norms;
+  │                               deterministic top-k by lexsort (score desc, id asc); ~3.9x smaller than float32;
+  │                               FloatVectorIndex = exact reference for recall
+  ├── Embedder (embedder.py)      Protocol embed(texts) -> [n, dim] float32 L2-normalised;
+  │                               HashedNgramEmbedder (crc32 feature hashing of uni+bi-grams, dim 384, cached)
+  │                               and OpenAICompatibleEmbedder (stdlib urllib, any /v1/embeddings endpoint)
+  └── fusion (hybrid.py)          RRF: score(d) = Σ w_r / (60 + rank_r(d)); optional exponential recency decay
+```
+
+Integration seams: `HybridEngine.index_path()` (CLI `index`), `HybridEngine.search()` (CLI `search`,
+`--mode bm25|vector|hybrid`), and the Hermes `MemoryProvider` `cache-aware-memory`
+(`plugin/memory_provider.py`): `sync_turn` / `on_pre_compress` index turns and compacted context,
+`prefetch` injects a `<memory>` block, `cache_memory_search` / `cache_memory_add` are agent tools.
+Index DB: `%LOCALAPPDATA%\cache-aware-context\memory.db` (outside OneDrive; shared by the CLI and the provider).
+
+Benchmarks (`docs/BENCHMARKS_PHASE2.md`, Hermes runtime Python 3.14.9 / numpy 2.5.5, dim 384, 60 queries):
+
+| chunks | build (BM25 + embed + quantize) | float32 → int8 | p50 BM25 / int8 / hybrid | Recall@10 int8 vs float32 |
+|---:|---|---|---|---|
+| 10,000 | 2.5 s + 4.8 s + 0.03 s | 15.4 → 3.9 MB (3.92×) | 5.7 / 5.5 / 11.1 ms | 0.985 |
+| 50,000 | 12.8 s + 23.8 s + 0.16 s | 76.8 → 19.6 MB (3.92×) | 33.6 / 25.3 / 59.0 ms | 0.988 |
+
+Pure-Python BM25 scoring and NumPy integer matmul are the hot spots; both are linear in corpus size and
+acceptable for a zero-framework baseline that runs inside the Hermes process.
 
 ## Phase 3 — prefix-stable context packer, DAG pruning, loop guardrail
 
@@ -115,6 +136,9 @@ From scratch, no vector DB:
   engine — kept as a separate, optional component.
 - `prune_tool_results_only()` and `cold_cache`/`turn_start` hints are used to trim re-sent tool output
   only when the provider cache has already expired (no cache break).
+- The Phase 2 engine already exposes the verbs Phase 3 needs: `select_context()` can call
+  `HybridEngine.search()` to choose the dynamic suffix, and `on_turn_snapshot` carries the tool-call hashes
+  for the loop detector.
 
 ## Phase 4 — A/B benchmark and release
 
@@ -126,7 +150,10 @@ From scratch, no vector DB:
 ## Operational constraints
 
 - In-process plugins run in Hermes's isolated runtime (**Python 3.14.9, numpy 2.5.5** on this
-  machine, not the 3.11 dev venv). Phase 1 is stdlib-only; Phase 2 may use `numpy` only.
-- The telemetry DB lives outside any synced folder (OneDrive SQLite locks); WAL + busy timeout for
-  desktop app + CLI + gateway writers.
+  machine, not the 3.11 dev venv). Phase 1 is stdlib-only; Phase 2 uses stdlib + `numpy`.
+- The telemetry and memory DBs live outside any synced folder (OneDrive SQLite locks); WAL + busy
+  timeout for desktop app + CLI + gateway writers.
 - `plugins.isolation: host` (remote proxy) is untested; the active home uses `in_process`.
+- Config-driven activation needs a gateway/app restart **and a new session**: the engine/provider is
+  chosen once per agent build and the gateway's agent cache ignores `context.engine` (see
+  `docs/PHASE1_BASELINE_NOTES.md`).

@@ -1,4 +1,4 @@
-"""CLI: report (table + json), path, missing-DB guidance."""
+"""CLI: report (table + json), index, search, path, missing-DB guidance."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from cache_aware_context.cli import main
 from cache_aware_context.paths import ENV_DB
+from cache_aware_context.retrieval.hybrid import default_memory_db_path
 from cache_aware_context.telemetry.loopguard import analyze_sequence, tool_call_hash
 from cache_aware_context.telemetry.store import TelemetryStore
 from conftest import hermes_usage
@@ -22,6 +23,8 @@ def _seed(path, sessions=1):
             store.record_api_call(row, usage=hermes_usage(prompt=1000, cached=950, input_=50), latency_ms=300.0, now=2.0)
             store.record_turn(row, seq=1, analysis=analyze_sequence([tool_call_hash({"function": {"name": "t", "arguments": "{}"}})] * 3), usage=hermes_usage(), api_call_count=2)
 
+
+# -- report ------------------------------------------------------------------------------------------
 
 def test_report_table(capsys, tmp_path):
     db = tmp_path / "t.db"
@@ -79,3 +82,52 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as info:
         main(["--version"])
     assert info.value.code == 0 and "cache-aware-context" in capsys.readouterr().out
+
+
+# -- index / search ------------------------------------------------------------------------------------
+
+def _corpus(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "packer.py").write_text("import os\n\ndef choose_blocks(budget):\n    \"\"\"Pick context blocks with a 0/1 knapsack under the token budget.\"\"\"\n    return budget\n", encoding="utf-8")
+    (src / "notes.md").write_text("# Retrieval\n\n" + "Reciprocal rank fusion combines BM25 and vector rankings. " * 4 + "\n", encoding="utf-8")
+    (src / "image.png").write_bytes(b"\x89PNG")
+    return src
+
+
+def test_index_and_search(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("CACHE_AWARE_EMBED_URL", raising=False)
+    db = tmp_path / "memory.db"
+    src = _corpus(tmp_path)
+    assert main(["index", str(src), "--db", str(db), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["added"] == 2 and payload["duplicates"] == 0 and payload["removed"] == 0 and payload["stats"]["chunks"] == 2
+    # re-indexing an unchanged tree is a no-op
+    assert main(["index", str(src), "--db", str(db)]) == 0
+    out = capsys.readouterr().out
+    assert "added 0" in out and "duplicates 2" in out and "hashed-ngram" in out
+    assert main(["search", "knapsack budget blocks", "--db", str(db), "--k", "1", "--json"]) == 0
+    results = json.loads(capsys.readouterr().out)["results"]
+    assert results[0]["path"] == "packer.py" and results[0]["ranks"] == {"bm25": 1, "vector": 1}
+    assert main(["search", "reciprocal rank fusion", "--db", str(db), "--mode", "bm25"]) == 0
+    text = capsys.readouterr().out
+    assert "notes.md:" in text and "[bm25#1]" in text and "vector#" not in text  # bm25-only: no vector ranking computed
+    assert main(["search", "nothing", "--db", str(db), "--k", "0"]) == 0
+    assert "(no results)" in capsys.readouterr().out
+
+
+def test_index_include_exclude_and_errors(tmp_path, capsys):
+    db = tmp_path / "memory.db"
+    src = _corpus(tmp_path)
+    assert main(["index", str(src), "--db", str(db), "--include", "md", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == 1
+    assert main(["index", str(src / "notes.md"), "--db", str(db)]) == 0  # single file
+    assert main(["index", str(tmp_path / "missing"), "--db", str(db)]) == 1
+    assert "does not exist" in capsys.readouterr().err
+
+
+def test_search_without_index_exits_2(capsys, tmp_path, monkeypatch):
+    monkeypatch.setenv("CACHE_AWARE_MEMORY_DB", str(tmp_path / "none.db"))
+    assert default_memory_db_path() == tmp_path / "none.db"
+    assert main(["search", "x"]) == 2
+    assert "No memory index yet" in capsys.readouterr().err

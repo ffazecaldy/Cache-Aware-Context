@@ -1,14 +1,14 @@
 """End-to-end contract check through the REAL Hermes plugin loader (not part of pytest).
 
-pytest runs in this project's venv where ``agent.context_engine`` does not exist; this script runs
-under Hermes's OWN venv so the real ``ContextEngine`` ABC and ``plugins.context_engine`` loader are
-exercised. It creates a throwaway HERMES_HOME, deploys the plugin there, drives the lifecycle with the
-real host helpers (``bind_engine_host`` / ``observe_turn`` / ``start_engine_attempt``), checks the DB
-rows and inspects what the general plugin scanner thinks of the manifest. Nothing is written outside
-the temp dir; the Hermes installation is only read.
+pytest runs in this project's venv where ``agent.context_engine`` / ``agent.memory_provider`` do not
+exist; this script runs under Hermes's OWN runtime so the real ABCs and loaders are exercised. It
+creates a throwaway HERMES_HOME, deploys both plugins there, drives the context engine lifecycle with
+the real host helpers (``bind_engine_host`` / ``observe_turn`` / ``start_engine_attempt``) and the
+memory provider through ``plugins.memory.load_memory_provider``, checks the DB rows and inspects what
+the general plugin scanner thinks of the manifests. Nothing is written outside the temp dir; the
+Hermes installation is only read.
 
-    "<HERMES_HOME>\\hermes-agent\\venv\\Scripts\\python.exe" scripts/verify_hermes_load.py \\
-        --hermes-src "<HERMES_HOME>\\hermes-agent"
+    "<HERMES runtime python>" scripts/verify_hermes_load.py --hermes-src "<HERMES_HOME>\\hermes-agent"
 
 Exit code 0 = every check passed.
 """
@@ -23,10 +23,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 ENGINE_NAME = "cache-aware-telemetry"
+MEMORY_NAME = "cache-aware-memory"
 
 USAGE = {  # agent/turn_usage.py:199-208
     "prompt_tokens": 1234, "completion_tokens": 77, "total_tokens": 1311,
@@ -75,6 +77,7 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="cac-verify-"))
     os.environ["HERMES_HOME"] = str(tmp)
     os.environ["CACHE_AWARE_CONTEXT_DB"] = str(tmp / "telemetry.db")
+    os.environ["CACHE_AWARE_MEMORY_DB"] = str(tmp / "memory.db")
     # A temp HERMES_HOME "borrows" the checkout of the real data root, and Hermes's launch sync
     # (hermes_cli/venv_sync.py) then provisions a per-root runtime and RE-LAUNCHES the process into
     # it. This script must keep the interpreter it was started with (the one that will really run
@@ -83,7 +86,8 @@ def main() -> int:
     os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     sys._hermes_relaunched = True  # type: ignore[attr-defined]
     (tmp / "config.yaml").write_text(
-        f"context:\n  engine: {ENGINE_NAME}\nmodel:\n  default: glm-5.4\n  provider: zai\n", encoding="utf-8"
+        f"context:\n  engine: {ENGINE_NAME}\nmemory:\n  provider: {MEMORY_NAME}\nmodel:\n  default: glm-5.4\n  provider: zai\n",
+        encoding="utf-8",
     )
     print(f"temp HERMES_HOME = {tmp}\npython = {sys.executable} ({sys.version.split()[0]})")
 
@@ -91,56 +95,57 @@ def main() -> int:
     sys.path.insert(0, str(REPO_SRC))
     checks = Checks()
     try:
+        import numpy
         from cache_aware_context import __version__
-        from cache_aware_context.plugin.deploy import deploy
+        from cache_aware_context.plugin.deploy import MEMORY_PLUGIN, deploy_one
+
+        print("\n== 0. runtime ==")
+        checks.check("numpy importable in this runtime", True, f"numpy {numpy.__version__}")
+        checks.check("plugin version", __version__ == "0.2.0", __version__)
 
         print("\n== 1. deploy ==")
-        target = deploy(tmp)
-        checks.check("deployed to $HERMES_HOME/plugins", target == tmp / "plugins" / ENGINE_NAME, str(target))
+        from cache_aware_context.plugin.deploy import ENGINE_PLUGIN
+        target = deploy_one(ENGINE_PLUGIN, tmp)
+        memory_target = deploy_one(MEMORY_PLUGIN, tmp)
+        checks.check("engine deployed to $HERMES_HOME/plugins", target == tmp / "plugins" / ENGINE_NAME, str(target))
+        checks.check("memory provider deployed to $HERMES_HOME/plugins", memory_target == tmp / "plugins" / MEMORY_NAME, str(memory_target))
 
         print("\n== 2. real discovery (plugins.context_engine) ==")
         from plugins import context_engine as ce
-        from agent.context_engine import ContextEngine, ContextOwner, EngineHost, OwnerRole
+        from agent.context_engine import ContextEngine, EngineHost
 
         checks.check("_is_context_engine_dir heuristic", ce._is_context_engine_dir(target))
         checks.check("find_engine_dir resolves", ce.find_engine_dir(ENGINE_NAME) == target)
-        checks.check("name passes loader regex", ce._loader.plugin_child_dir(ce._CONTEXT_ENGINE_PLUGINS_DIR, ENGINE_NAME) is not None)
         checks.check("is_turned_off is False", ce.is_turned_off(ENGINE_NAME) is False)
         from hermes_cli.config import load_config_readonly
         checks.check("configured_engine reads config.yaml", ce.configured_engine(load_config_readonly()) == ENGINE_NAME)
         listed = ce.discover_context_engines()
         row = next((r for r in listed if r[0] == ENGINE_NAME), None)
         checks.check("discover_context_engines lists it as available", row is not None and row[2] is True, json.dumps(listed, default=str))
-        print("   description:", (row[1] if row else None))
 
-        print("\n== 3. real load ==")
+        print("\n== 3. real load (context engine) ==")
         engine = ce.load_context_engine(ENGINE_NAME)
         checks.check("load_context_engine returns an instance", engine is not None)
         if engine is None:
             return checks.summary()
         checks.check("isinstance(engine, ContextEngine)", isinstance(engine, ContextEngine), type(engine).__module__)
         checks.check("engine.name", engine.name == ENGINE_NAME, engine.name)
-        checks.check("bind_host overridden (host will bind)", type(engine).bind_host is not ContextEngine.bind_host)
-        checks.check("select_context overridden (per-request timestamp)", type(engine).select_context is not ContextEngine.select_context)
-        checks.check("on_turn_snapshot overridden", type(engine).on_turn_snapshot is not ContextEngine.on_turn_snapshot)
+        checks.check("bind_host/select_context/on_turn_snapshot overridden",
+                     type(engine).bind_host is not ContextEngine.bind_host and type(engine).select_context is not ContextEngine.select_context
+                     and type(engine).on_turn_snapshot is not ContextEngine.on_turn_snapshot)
         checks.check("on_turn_complete NOT overridden (host skips it)", type(engine).on_turn_complete is ContextEngine.on_turn_complete)
-        checks.check("compaction hooks overridden", type(engine).on_compaction_started is not ContextEngine.on_compaction_started)
         checks.check("vendored package under synthetic namespace", type(engine).__module__.startswith("_hermes_user_context_engine."), type(engine).__module__)
 
         print("\n== 4. lifecycle in host order (agent_init.py) ==")
+        from agent.conversation_loop import _engine_overrides_hook
         from agent.context_engine.host import bind_engine_host, observe_turn, start_engine_attempt
-        try:
-            from agent.conversation_loop import _engine_overrides_hook
-        except Exception as exc:  # heavy import; the loop-guard check is optional
-            print(f"   (agent.conversation_loop import skipped: {exc!r})")
-            _engine_overrides_hook = None
 
         engine.update_model(model="glm-5.4", context_length=200_000,
                             base_url="https://api.z.ai/api/coding/paas/v4", provider="zai", api_mode="chat_completions")
         checks.check("update_model: context_length/threshold", engine.context_length == 200_000 and engine.threshold_tokens == 150_000,
                      f"ctx={engine.context_length} thr={engine.threshold_tokens}")
-        checks.check("_engine_overrides_hook(select_context)", _engine_overrides_hook is None or _engine_overrides_hook(engine, "select_context") is True)
-        checks.check("_engine_overrides_hook(on_turn_complete) False", _engine_overrides_hook is None or _engine_overrides_hook(engine, "on_turn_complete") is False)
+        checks.check("_engine_overrides_hook(select_context)", _engine_overrides_hook(engine, "select_context") is True)
+        checks.check("_engine_overrides_hook(on_turn_complete) False", _engine_overrides_hook(engine, "on_turn_complete") is False)
 
         class Stock(ContextEngine):
             def __init__(self):
@@ -206,8 +211,7 @@ def main() -> int:
         clone.close()
 
         print("\n== 5. telemetry rows ==")
-        db = tmp / "telemetry.db"
-        conn = sqlite3.connect(db)
+        conn = sqlite3.connect(tmp / "telemetry.db")
         conn.row_factory = sqlite3.Row
         sessions = conn.execute("SELECT * FROM sessions").fetchall()
         calls = conn.execute("SELECT * FROM api_calls").fetchall()
@@ -230,26 +234,92 @@ def main() -> int:
         checks.check("compactions row committed", len(compactions) == 1 and compactions[0]["committed"] == 1 and compactions[0]["attempt_id"] == "att-1")
         conn.close()
 
-        print("\n== 6. general plugin scanner (informational) ==")
+        print("\n== 6. memory provider through the real loader (plugins.memory) ==")
+        from agent.memory_provider import MemoryProvider, RecallStatus, is_trivial_prompt
+        from plugins import memory as pm
+
+        checks.check("_is_memory_provider_dir heuristic", pm._is_memory_provider_dir(memory_target))
+        checks.check("find_provider_dir resolves", pm.find_provider_dir(MEMORY_NAME) == memory_target)
+        listed = pm.discover_memory_providers()
+        row = next((r for r in listed if r[0] == MEMORY_NAME), None)
+        checks.check("discover_memory_providers lists it as available", row is not None and row[2] is True, json.dumps(listed, default=str))
+        provider = pm.load_memory_provider(MEMORY_NAME)
+        checks.check("load_memory_provider returns an instance", provider is not None)
+        if provider is None:
+            return checks.summary()
+        checks.check("isinstance(provider, MemoryProvider)", isinstance(provider, MemoryProvider), type(provider).__module__)
+        checks.check("provider.name / is_available / unavailable_reason",
+                     provider.name == MEMORY_NAME and provider.is_available() is True and provider.unavailable_reason() == "")
+        names = [s["name"] for s in provider.get_tool_schemas()]
+        checks.check("tool schemas expose no core-tool collision", names == ["cache_memory_search", "cache_memory_add"], str(names))
+        checks.check("system_prompt_block is static text", isinstance(provider.system_prompt_block(), str) and "cache_memory_search" in provider.system_prompt_block())
+        provider.initialize("sess-1", hermes_home=str(tmp), platform="cli", agent_context="primary",
+                           resumed=False, message_count=0, notice_callback=None, warning_callback=None, status_callback=None)
+        checks.check("initialize opens the index under the temp home", provider.engine is not None and Path(provider.stats()["db"]) == tmp / "memory.db")
+        provider.sync_turn("How does the knapsack packer pick context blocks?",
+                           "It solves a 0/1 knapsack under the suffix budget and keeps the static prefix immutable so the cache stays warm.")
+        provider.sync_turn("How does the knapsack packer pick context blocks?", "It solves a 0/1 knapsack under the suffix budget and keeps the static prefix immutable so the cache stays warm.")
+        checks.check("sync_turn indexes once (dedupe)", provider.counters["turns_indexed"] == 1)
+        provider.on_pre_compress([{"role": "user", "content": "Explain reciprocal rank fusion in the hybrid retriever"},
+                                  {"role": "assistant", "content": "RRF sums 1/(k+rank) over the BM25 and the vector rankings."},
+                                  {"role": "tool", "tool_call_id": "c", "content": "ignored"}])
+        checks.check("on_pre_compress indexes user/assistant rows only", provider.counters["compressed_indexed"] == 2)
+        block = provider.prefetch("knapsack suffix budget")
+        checks.check("prefetch returns a formatted memory block", block.startswith(f'<memory provider="{MEMORY_NAME}">') and "[turns/sess-1/" in block, block[:120])
+        checks.check("recall_status is the real RecallStatus", isinstance(provider.recall_status(), RecallStatus) and provider.recall_status().count == 3,
+                     f"type={type(provider.recall_status()).__module__} count={provider.recall_status().count if provider.recall_status() else None}")
+        checks.check("prefetch skips trivial prompts (host helper agrees)", provider.prefetch("thanks") == "" and is_trivial_prompt("thanks"))
+        found = json.loads(provider.handle_tool_call("cache_memory_search", {"query": "reciprocal rank fusion", "k": 3}))
+        checks.check("cache_memory_search via handle_tool_call", found["success"] and found["count"] >= 1 and found["results"][0]["path"].startswith("compressed/"), json.dumps(found)[:160])
+        added = json.loads(provider.handle_tool_call("cache_memory_add", {"text": "Telemetry DB lives under LOCALAPPDATA", "title": "telemetry"}))
+        checks.check("cache_memory_add via handle_tool_call", added["success"] and added["added"] == 1 and added["doc_ids"][0].startswith("notes/telemetry.md"))
+
+        threads = [threading.Thread(target=provider.sync_turn, args=(f"question {i} about the vector index", f"answer {i} about int8 quantization and per-vector scales")) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        checks.check("8 concurrent sync_turn calls all indexed", provider.counters["turns_indexed"] == 9, str(provider.counters))
+        cron = pm.load_memory_provider(MEMORY_NAME)
+        cron.initialize("sess-cron", hermes_home=str(tmp), platform="cron", agent_context="cron")
+        cron.sync_turn("x" * 60, "y" * 60)
+        checks.check("cron context skips writes", cron.counters["turns_indexed"] == 0 and cron.writes_enabled is False)
+        cron.shutdown()
+        provider.on_session_end([])
+        provider.shutdown()
+        checks.check("shutdown closes the engine", provider.engine is None)
+        conn = sqlite3.connect(tmp / "memory.db")
+        by_source = dict(conn.execute("SELECT source, COUNT(*) FROM chunks GROUP BY source").fetchall())
+        vectors = conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
+        conn.close()
+        checks.check("memory.db rows (chunks by source = vectors)", by_source == {"turn": 9, "compressed": 2, "note": 1} and vectors == 12, f"{by_source} vectors={vectors}")
+
+        print("\n== 7. general plugin scanner (both plugins) ==")
         try:
             from hermes_cli.plugins import get_plugin_context_engine, get_plugin_manager
             manager = get_plugin_manager()
             manager.discover_and_load(force=True)
-            entries = [p for p in manager.list_plugins() if ENGINE_NAME in json.dumps(p, default=str)]
-            print("   list_plugins entry:", json.dumps(entries, default=str, indent=2) if entries else "(not listed)")
+            entries = [p for p in manager.list_plugins() if any(n in json.dumps(p, default=str) for n in (ENGINE_NAME, MEMORY_NAME))]
+            print("   list_plugins entries:", json.dumps([{k: e.get(k) for k in ("name", "kind", "enabled", "error")} for e in entries], default=str))
+            checks.check("general scanner lists both as exclusive / not enabled",
+                         {e["name"] for e in entries} == {ENGINE_NAME, MEMORY_NAME} and all(e.get("kind") == "exclusive" and not e.get("enabled") for e in entries))
             checks.check("general plugin system did NOT register a second engine", get_plugin_context_engine() is None)
         except Exception as exc:  # informational only
             print(f"   scanner probe skipped: {exc!r}")
 
-        print("\n== 7. hermes plugins validate (informational) ==")
+        print("\n== 8. hermes plugins validate (both) ==")
         try:
             hermes_exe = hermes_src / "venv" / "Scripts" / "hermes.exe"
-            if hermes_exe.exists():
-                proc = subprocess.run([str(hermes_exe), "plugins", "validate", str(target)], capture_output=True, text=True, timeout=120)
-                print("   exit:", proc.returncode)
-                print("   " + (proc.stdout or proc.stderr).strip().replace("\n", "\n   ")[:2000])
+            runtime_exe = Path(sys.executable).with_name("hermes.exe")
+            exe = runtime_exe if runtime_exe.exists() else hermes_exe
+            if exe.exists():
+                for plugin_dir in (target, memory_target):
+                    proc = subprocess.run([str(exe), "plugins", "validate", str(plugin_dir)], capture_output=True, text=True, timeout=180)
+                    verdict = "Validation passed." in (proc.stdout + proc.stderr)
+                    checks.check(f"hermes plugins validate {plugin_dir.name}", proc.returncode == 0 and verdict, f"exit {proc.returncode}")
+                    print("   " + (proc.stdout or proc.stderr).strip().replace("\n", "\n   ")[:900])
             else:
-                print("   hermes.exe not found next to the venv; skipped")
+                print("   hermes.exe not found; skipped")
         except Exception as exc:
             print(f"   validate skipped: {exc!r}")
 

@@ -1,7 +1,9 @@
-"""Command line: ``cache-aware-context <report|deploy|path>`` (also ``python -m cache_aware_context``).
+"""Command line: ``cache-aware-context <report|index|search|deploy|path>`` (also ``python -m cache_aware_context``).
 
     report   terminal table of recorded sessions + aggregate summary (``--json`` for machines)
-    deploy   install the Phase 1 plugin into $HERMES_HOME/plugins and print how to enable it
+    index    chunk + index a file or directory tree into the hybrid memory (BM25 + int8 vectors)
+    search   hybrid query (``--mode bm25|vector|hybrid``, ``--json``)
+    deploy   install the plugins into $HERMES_HOME/plugins and print how to enable them
     path     print the telemetry DB location
 """
 
@@ -10,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import datetime
@@ -19,6 +22,8 @@ from typing import Any
 from . import __version__
 from .paths import default_db_path
 from .plugin.deploy import DeployError, deploy, enable_instructions, resolve_hermes_home
+from .retrieval.embedder import HashedNgramEmbedder, embedder_from_env
+from .retrieval.hybrid import HybridEngine, default_memory_db_path, format_hits, hits_to_json
 from .telemetry.analyzer import SessionMetrics
 from .telemetry.store import TelemetryStore
 
@@ -26,7 +31,7 @@ from .telemetry.store import TelemetryStore
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cache-aware-context",
-        description="Cache-Aware Context — Hermes prompt-cache telemetry (Phase 1).",
+        description="Cache-Aware Context — Hermes prompt-cache telemetry (Phase 1) and hybrid retrieval memory (Phase 2).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -36,7 +41,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--limit", type=int, default=None, help="newest N sessions (default: all)")
     p_report.add_argument("--json", action="store_true", help="machine-readable output")
 
-    p_deploy = sub.add_parser("deploy", help="install the plugin into $HERMES_HOME/plugins")
+    p_index = sub.add_parser("index", help="chunk and index a file or directory tree")
+    p_index.add_argument("path", help="file or directory to index")
+    p_index.add_argument("--db", help=f"memory DB path (default: {default_memory_db_path()})")
+    p_index.add_argument("--include", help="comma-separated extensions (default: code/text/markdown types)")
+    p_index.add_argument("--exclude", help="comma-separated glob patterns / dir names to skip")
+    p_index.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p_search = sub.add_parser("search", help="hybrid query against the memory index")
+    p_search.add_argument("query", help='query text, e.g. "knapsack budget"')
+    p_search.add_argument("--db", help=f"memory DB path (default: {default_memory_db_path()})")
+    p_search.add_argument("--k", type=int, default=10, help="max results (default 10)")
+    p_search.add_argument("--mode", choices=("hybrid", "bm25", "vector"), default="hybrid")
+    p_search.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p_deploy = sub.add_parser("deploy", help="install the plugins into $HERMES_HOME/plugins")
     p_deploy.add_argument("--hermes-home", help="Hermes home (default: $HERMES_HOME, else ~/.hermes)")
     p_deploy.add_argument("--force", action="store_true", help="replace a non-matching plugin directory")
 
@@ -141,13 +160,63 @@ def cmd_report(args: argparse.Namespace) -> int:
 def cmd_deploy(args: argparse.Namespace) -> int:
     home = resolve_hermes_home(args.hermes_home)
     try:
-        target = deploy(home, force=args.force)
+        targets = deploy(home, force=args.force)
     except DeployError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(f"Deployed {target}")
+    for target in targets:
+        print(f"Deployed {target}")
     print()
     print(enable_instructions(home))
+    return 0
+
+
+def _memory_engine(db: str | None) -> HybridEngine:
+    path = Path(db) if db else default_memory_db_path()
+    return HybridEngine(path, embedder=embedder_from_env(HashedNgramEmbedder()))
+
+
+def _split_extensions(value: str | None) -> tuple[str, ...] | None:
+    """``"py, .md"`` -> ``('.md', '.py')``; None when nothing is given."""
+    if not value:
+        return None
+    exts = {e.strip() if e.strip().startswith(".") else "." + e.strip() for e in value.split(",") if e.strip()}
+    return tuple(sorted(exts)) or None
+
+
+def cmd_index(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.exists():
+        print(f"error: {root} does not exist", file=sys.stderr)
+        return 1
+    include = _split_extensions(args.include)
+    exclude = tuple(e.strip() for e in args.exclude.split(",") if e.strip()) if args.exclude else None
+    started = time.perf_counter()
+    with _memory_engine(args.db) as engine:
+        result = engine.index_path(root, include=include, exclude=exclude)
+        stats = engine.stats()
+    elapsed = time.perf_counter() - started
+    if args.json:
+        print(json.dumps({"path": str(root), **result.as_dict(), "elapsed_s": round(elapsed, 3), "stats": stats}, indent=2))
+        return 0
+    print(f"Indexed {root}  (added {result.added}, duplicates {result.duplicates}, removed {result.removed}) "
+          f"in {elapsed:.2f}s  -> {stats['chunks']} chunks in {stats['db']}  [embedder {stats['embedder']}, dim {stats['dim']}]")
+    return 0
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    path = Path(args.db) if args.db else default_memory_db_path()
+    if not path.exists():
+        print(f"No memory index yet at {path}. Build one with: cache-aware-context index <path>", file=sys.stderr)
+        return 2
+    with _memory_engine(args.db) as engine:
+        hits = engine.search(args.query, args.k, mode=args.mode)
+        stats = engine.stats()
+    if args.json:
+        print(json.dumps({"query": args.query, "mode": args.mode, "chunks": stats["chunks"], "results": [h.to_dict() for h in hits]}, indent=2, ensure_ascii=False))
+        return 0
+    print(f"{len(hits)} hit(s) for {args.query!r}  [{args.mode} · {stats['chunks']} chunks · {stats['embedder']}]")
+    print(format_hits(hits) if hits else "(no results)")
     return 0
 
 
@@ -161,7 +230,7 @@ def cmd_path(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
-    handlers = {"report": cmd_report, "deploy": cmd_deploy, "path": cmd_path}
+    handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path}
     return int(handlers[args.command](args) or 0)
 
 
