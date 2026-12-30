@@ -1,0 +1,102 @@
+"""Deployer: self-contained plugin directory, loader semantics, safety, instructions."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from cache_aware_context.plugin.deploy import (
+    MARKER, DeployError, deploy, enable_instructions, plugin_target_dir, resolve_hermes_home,
+)
+
+
+def test_resolve_hermes_home(monkeypatch, tmp_path):
+    assert resolve_hermes_home(tmp_path / "x") == tmp_path / "x"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    assert resolve_hermes_home() == tmp_path / "hh"
+    monkeypatch.delenv("HERMES_HOME")
+    assert resolve_hermes_home() == Path.home() / ".hermes"
+
+
+def test_deploy_writes_self_contained_plugin_dir(tmp_path):
+    target = deploy(tmp_path)
+    assert target == tmp_path / "plugins" / "cache-aware-telemetry" == plugin_target_dir(tmp_path)
+    init_text = (target / "__init__.py").read_text(encoding="utf-8")
+    # plugins/context_engine/_is_context_engine_dir heuristic (first 8192 chars)
+    assert MARKER in init_text[:8192] and "ContextEngine" in init_text[:8192]
+    manifest = (target / "plugin.yaml").read_text(encoding="utf-8")
+    assert "name: cache-aware-telemetry" in manifest and "kind: exclusive" in manifest
+    pkg = target / "cache_aware_context"
+    assert (pkg / "plugin" / "engine.py").exists() and (pkg / "telemetry" / "store.py").exists()
+    assert (pkg / "cli.py").exists() and not (pkg / "hermes_plugin").exists()
+    assert not list(pkg.rglob("__pycache__")) and not list(pkg.rglob("*.pyc"))
+    assert deploy(tmp_path) == target  # idempotent redeploy
+    instructions = enable_instructions(tmp_path)
+    assert instructions.count("hermes config set context.engine cache-aware-telemetry") == 1
+    assert str(tmp_path / "config.yaml") in instructions and "context.engine compressor" in instructions
+
+
+def _register_shell(name: str) -> None:
+    """What plugins.plugin_loader.register_synthetic_package(name, []) does: empty package shells
+    for the dotted synthetic namespace and each missing ancestor (relative imports need them)."""
+    if name in sys.modules:
+        return
+    parent = name.rpartition(".")[0]
+    if parent:
+        _register_shell(parent)
+    spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
+    spec.submodule_search_locations = []
+    sys.modules[name] = importlib.util.module_from_spec(spec)
+
+
+def _load_like_plugin_loader(target: Path, module_name: str):
+    """What plugins.plugin_loader._load_plugin_module_locked does: synthetic shells, then a package
+    spec from __init__.py with the plugin dir as search location, published before exec."""
+    namespace = module_name.rpartition(".")[0]
+    _register_shell(namespace)
+    spec = importlib.util.spec_from_file_location(module_name, target / "__init__.py",
+                                                  submodule_search_locations=[str(target)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_deployed_plugin_registers_under_synthetic_namespace(tmp_path):
+    target = deploy(tmp_path)
+    name = "_cac_test_user_context_engine.p0123456789abcdef.cache-aware-telemetry"
+    try:
+        module = _load_like_plugin_loader(target, name)
+        assert hasattr(module, "register")
+
+        class Ctx:
+            engine = None
+
+            def register_context_engine(self, engine):
+                self.engine = engine
+
+        ctx = Ctx()
+        module.register(ctx)
+        assert ctx.engine is not None and ctx.engine.name == "cache-aware-telemetry"
+        # The engine class came from the VENDORED copy under the synthetic namespace, not the repo package
+        assert type(ctx.engine).__module__ == f"{name}.cache_aware_context.plugin.engine"
+        # Sibling modules pre-executed by the loader resolve too
+        engine_mod = importlib.import_module(f"{name}.cache_aware_context.telemetry.store")
+        assert hasattr(engine_mod, "TelemetryStore")
+    finally:
+        for key in [k for k in sys.modules if k == name or k.startswith(name + ".") or k.startswith(name.rpartition(".")[0])]:
+            del sys.modules[key]
+
+
+def test_deploy_refuses_foreign_directory_unless_forced(tmp_path):
+    target = plugin_target_dir(tmp_path)
+    target.mkdir(parents=True)
+    (target / "__init__.py").write_text("def register(ctx):\n    ctx.register_tool('x')\n", encoding="utf-8")
+    with pytest.raises(DeployError):
+        deploy(tmp_path)
+    assert (target / "__init__.py").read_text().startswith("def register(ctx):")  # untouched
+    assert deploy(tmp_path, force=True) == target
+    assert MARKER in (target / "__init__.py").read_text(encoding="utf-8")

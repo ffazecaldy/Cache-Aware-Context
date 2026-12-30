@@ -1,0 +1,456 @@
+"""SQLite telemetry store (Phase 1). Stdlib ``sqlite3`` only — no ORM, no third-party deps.
+
+Schema (versioned in ``meta.schema_version``):
+
+    sessions       one row per (hermes_home, session_id): model, platform, counters, start/end
+    api_calls      one row per provider response seen by ContextEngine.update_from_response()
+    turns          one row per finalized turn (on_turn_snapshot): usage, tool-call hashes, loop flags
+    compactions    compaction attempts (on_compaction_started / on_compaction_ended)
+    loop_warnings  one row per detected loop signal, linked to its turn
+
+Concurrency: one connection per store, ``check_same_thread=False`` behind an ``RLock`` (Hermes may
+invoke engine hooks from pooled compression threads), WAL journal + busy timeout so several Hermes
+processes (desktop app, CLI, gateway) can append to the same file. Every write is its own
+autocommit transaction so a crash never leaves a half-written turn.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from ..paths import default_db_path
+from .analyzer import SessionMetrics, aggregate, session_metrics
+from .loopguard import MIN_SEQUENCE_LEN, WARNING_SEQUENCE_REPEAT, SequenceAnalysis, canonical_json
+
+SCHEMA_VERSION = 1
+
+#: Canonical usage buckets exactly as Hermes builds ``usage_dict`` (agent/turn_usage.py:199-208).
+USAGE_INT_KEYS = (
+    "prompt_tokens", "cached_tokens", "input_tokens", "completion_tokens",
+    "cache_write_tokens", "reasoning_tokens", "total_tokens",
+)
+#: Hermes names prompt-cache reads ``cache_read_tokens``; our column is ``cached_tokens``.
+_ALIASES: dict[str, tuple[str, ...]] = {"cached_tokens": ("cache_read_tokens", "cached_tokens")}
+
+DDL = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    hermes_home       TEXT NOT NULL,
+    session_id        TEXT NOT NULL,
+    conversation_id   TEXT,
+    parent_session_id TEXT,
+    boundary_reason   TEXT,
+    model             TEXT,
+    provider          TEXT,
+    platform          TEXT,
+    context_length    INTEGER,
+    engine_version    TEXT,
+    started_at        REAL NOT NULL,
+    ended_at          REAL,
+    start_count       INTEGER NOT NULL DEFAULT 1,
+    turn_count        INTEGER NOT NULL DEFAULT 0,
+    api_call_count    INTEGER NOT NULL DEFAULT 0,
+    message_count     INTEGER,
+    UNIQUE (hermes_home, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS turns (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row         INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq                 INTEGER NOT NULL,
+    ts                  REAL NOT NULL,
+    turn_id             TEXT,
+    task_id             TEXT,
+    api_call_count      INTEGER NOT NULL DEFAULT 0,
+    message_count       INTEGER NOT NULL DEFAULT 0,
+    interrupted         INTEGER NOT NULL DEFAULT 0,
+    failed              INTEGER NOT NULL DEFAULT 0,
+    turn_exit_reason    TEXT,
+    prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+    cached_tokens       INTEGER NOT NULL DEFAULT 0,
+    completion_tokens   INTEGER NOT NULL DEFAULT 0,
+    total_tokens        INTEGER NOT NULL DEFAULT 0,
+    tool_call_count     INTEGER NOT NULL DEFAULT 0,
+    tool_hashes         TEXT NOT NULL DEFAULT '[]',
+    sequence_hash       TEXT,
+    repeated_calls      INTEGER NOT NULL DEFAULT 0,
+    max_consecutive_run INTEGER NOT NULL DEFAULT 0,
+    sequence_repeated   INTEGER NOT NULL DEFAULT 0,
+    loop_warning        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_turns_session  ON turns(session_row, seq);
+CREATE INDEX IF NOT EXISTS idx_turns_sequence ON turns(session_row, sequence_hash);
+
+CREATE TABLE IF NOT EXISTS api_calls (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row      INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq              INTEGER NOT NULL,
+    ts               REAL NOT NULL,
+    latency_ms       REAL,
+    request_messages INTEGER,
+    usage_available  INTEGER NOT NULL DEFAULT 1,
+    prompt_tokens    INTEGER NOT NULL DEFAULT 0,
+    cached_tokens    INTEGER NOT NULL DEFAULT 0,
+    cache_hit_ratio  REAL NOT NULL DEFAULT 0,
+    input_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens     INTEGER NOT NULL DEFAULT 0,
+    turn_row         INTEGER REFERENCES turns(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_calls_session ON api_calls(session_row, seq);
+
+CREATE TABLE IF NOT EXISTS compactions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    attempt_id    TEXT NOT NULL,
+    trigger       TEXT,
+    approx_tokens INTEGER,
+    focus_topic   TEXT,
+    message_count INTEGER,
+    started_at    REAL NOT NULL,
+    ended_at      REAL,
+    committed     INTEGER,
+    UNIQUE (session_row, attempt_id)
+);
+
+CREATE TABLE IF NOT EXISTS loop_warnings (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_row    INTEGER REFERENCES turns(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '{}',
+    ts          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_warnings_session ON loop_warnings(session_row, id);
+"""
+
+
+def usage_tokens(usage: Mapping[str, Any] | None) -> dict[str, int]:
+    """Coerce a Hermes usage mapping into the canonical int buckets (missing/invalid -> 0)."""
+    out = {key: 0 for key in USAGE_INT_KEYS}
+    if not isinstance(usage, Mapping):
+        return out
+    for key in USAGE_INT_KEYS:
+        for source in _ALIASES.get(key, (key,)):
+            value = usage.get(source)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            out[key] = max(0, int(value))
+            break
+    return out
+
+
+def _now(now: float | None) -> float:
+    return time.time() if now is None else float(now)
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+class TelemetryStore:
+    """Append-mostly SQLite telemetry store. Thread-safe within a process; WAL for cross-process."""
+
+    def __init__(self, db_path: str | Path | None = None, *, read_only: bool = False, timeout: float = 5.0):
+        self.db_path = Path(db_path) if db_path is not None else default_db_path()
+        self.read_only = read_only
+        self._timeout = timeout
+        self._lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        if read_only:
+            if not self.db_path.exists():
+                raise FileNotFoundError(f"telemetry db not found: {self.db_path}")
+            self._conn = self._connect(read_only=True)
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                self._ensure()
+
+    # -- connection -----------------------------------------------------------------------
+
+    def _connect(self, *, read_only: bool) -> sqlite3.Connection:
+        if read_only:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, check_same_thread=False, timeout=self._timeout, isolation_level=None)
+        else:
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=self._timeout, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ensure(self) -> sqlite3.Connection:
+        """Open (or reopen after ``close()``) and bring the schema up to date. Caller holds the lock."""
+        if self._conn is not None:
+            return self._conn
+        conn = self._connect(read_only=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(DDL)
+        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
+        self._conn = conn
+        return conn
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def __enter__(self) -> "TelemetryStore":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def _write(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
+        self._ensure_writable()
+        with self._lock:
+            return self._ensure().execute(sql, params)
+
+    def _ensure_writable(self) -> None:
+        if self.read_only:
+            raise RuntimeError("telemetry store opened read-only")
+
+    def _read(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._ensure().execute(sql, params).fetchall()
+
+    # -- sessions -------------------------------------------------------------------------
+
+    def upsert_session(
+        self, *, hermes_home: str, session_id: str, conversation_id: str | None = None,
+        parent_session_id: str | None = None, boundary_reason: str | None = None,
+        model: str | None = None, provider: str | None = None, platform: str | None = None,
+        context_length: int | None = None, engine_version: str | None = None, now: float | None = None,
+    ) -> int:
+        """Insert or bump (``start_count``) the session row; returns its integer id."""
+        self._ensure_writable()
+        ts = _now(now)
+        with self._lock:
+            conn = self._ensure()
+            conn.execute(
+                """
+                INSERT INTO sessions(hermes_home, session_id, conversation_id, parent_session_id,
+                                      boundary_reason, model, provider, platform, context_length,
+                                      engine_version, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(hermes_home, session_id) DO UPDATE SET
+                    start_count         = sessions.start_count + 1,
+                    conversation_id     = COALESCE(excluded.conversation_id, sessions.conversation_id),
+                    parent_session_id   = COALESCE(excluded.parent_session_id, sessions.parent_session_id),
+                    boundary_reason     = excluded.boundary_reason,
+                    model               = COALESCE(excluded.model, sessions.model),
+                    provider            = COALESCE(excluded.provider, sessions.provider),
+                    platform            = COALESCE(excluded.platform, sessions.platform),
+                    context_length      = COALESCE(excluded.context_length, sessions.context_length),
+                    engine_version      = COALESCE(excluded.engine_version, sessions.engine_version)
+                """,
+                (hermes_home, session_id, conversation_id, parent_session_id, boundary_reason, model,
+                 provider, platform, context_length, engine_version, ts),
+            )
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE hermes_home = ? AND session_id = ?", (hermes_home, session_id)
+            ).fetchone()
+            return int(row[0])
+
+    def end_session(self, session_row: int, *, message_count: int | None = None, now: float | None = None) -> None:
+        self._write(
+            "UPDATE sessions SET ended_at = ?, message_count = COALESCE(?, message_count) WHERE id = ?",
+            (_now(now), message_count, session_row),
+        )
+
+    def session_rows(self, *, limit: int | None = None) -> list[sqlite3.Row]:
+        sql = "SELECT * FROM sessions ORDER BY COALESCE(ended_at, started_at) DESC, id DESC"
+        if limit is not None:
+            sql += f" LIMIT {int(limit)}"
+        return self._read(sql)
+
+    def get_session(self, session_row: int) -> sqlite3.Row | None:
+        rows = self._read("SELECT * FROM sessions WHERE id = ?", (session_row,))
+        return rows[0] if rows else None
+
+    # -- api calls ------------------------------------------------------------------------
+
+    def record_api_call(
+        self, session_row: int, *, usage: Mapping[str, Any] | None = None, usage_available: bool = True,
+        latency_ms: float | None = None, request_messages: int | None = None, now: float | None = None,
+    ) -> int:
+        """Append one provider-response row. ``usage`` is the Hermes ``usage_dict`` (or ``{}``)."""
+        self._ensure_writable()
+        tokens = usage_tokens(usage)
+        ratio = tokens["cached_tokens"] / tokens["prompt_tokens"] if tokens["prompt_tokens"] > 0 else 0.0
+        with self._lock:
+            conn = self._ensure()
+            seq = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM api_calls WHERE session_row = ?", (session_row,)
+            ).fetchone()[0]
+            cur = conn.execute(
+                """
+                INSERT INTO api_calls(session_row, seq, ts, latency_ms, request_messages, usage_available,
+                                      prompt_tokens, cached_tokens, cache_hit_ratio, input_tokens,
+                                      completion_tokens, cache_write_tokens, reasoning_tokens, total_tokens)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_row, seq, _now(now), latency_ms, request_messages, int(bool(usage_available)),
+                 tokens["prompt_tokens"], tokens["cached_tokens"], ratio, tokens["input_tokens"],
+                 tokens["completion_tokens"], tokens["cache_write_tokens"], tokens["reasoning_tokens"],
+                 tokens["total_tokens"]),
+            )
+            conn.execute("UPDATE sessions SET api_call_count = api_call_count + 1 WHERE id = ?", (session_row,))
+            return int(cur.lastrowid)
+
+    def stamp_turn_on_api_calls(self, session_row: int, turn_row: int, count: int) -> int:
+        """Attach the last ``count`` unstamped API calls of the session to a finalized turn."""
+        if count <= 0:
+            return 0
+        cur = self._write(
+            """
+            UPDATE api_calls SET turn_row = ?
+            WHERE id IN (SELECT id FROM api_calls
+                         WHERE session_row = ? AND turn_row IS NULL
+                         ORDER BY seq DESC LIMIT ?)
+            """,
+            (turn_row, session_row, int(count)),
+        )
+        return int(cur.rowcount)
+
+    def api_calls_for(self, session_row: int) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM api_calls WHERE session_row = ? ORDER BY seq", (session_row,))
+
+    # -- turns / loop warnings --------------------------------------------------------------
+
+    def record_turn(
+        self, session_row: int, *, seq: int, analysis: SequenceAnalysis,
+        usage: Mapping[str, Any] | None = None, turn_id: str | None = None, task_id: str | None = None,
+        api_call_count: int = 0, message_count: int = 0, interrupted: bool = False, failed: bool = False,
+        turn_exit_reason: str | None = None, now: float | None = None,
+    ) -> int:
+        """Record a finalized turn with its tool-call analysis; emits ``loop_warnings`` rows.
+
+        ``sequence_repeated`` is set when an earlier turn of the same session produced the identical
+        ordered tool-call sequence (>= ``MIN_SEQUENCE_LEN`` calls).
+        """
+        self._ensure_writable()
+        ts = _now(now)
+        tokens = usage_tokens(usage)
+        kinds = list(analysis.warning_kinds)
+        details = {kind: detail for kind, detail in analysis.warnings}
+        with self._lock:
+            conn = self._ensure()
+            sequence_repeated = 0
+            if analysis.sequence_hash and analysis.tool_call_count >= MIN_SEQUENCE_LEN:
+                sequence_repeated = int(conn.execute(
+                    "SELECT COUNT(*) FROM turns WHERE session_row = ? AND sequence_hash = ? AND tool_call_count >= ?",
+                    (session_row, analysis.sequence_hash, MIN_SEQUENCE_LEN),
+                ).fetchone()[0])
+            if sequence_repeated:
+                kinds.append(WARNING_SEQUENCE_REPEAT)
+                details[WARNING_SEQUENCE_REPEAT] = canonical_json({
+                    "sequence_hash": analysis.sequence_hash, "earlier_turns": sequence_repeated,
+                    "tool_calls": analysis.tool_call_count,
+                })
+            cur = conn.execute(
+                """
+                INSERT INTO turns(session_row, seq, ts, turn_id, task_id, api_call_count, message_count,
+                                  interrupted, failed, turn_exit_reason, prompt_tokens, cached_tokens,
+                                  completion_tokens, total_tokens, tool_call_count, tool_hashes, sequence_hash,
+                                  repeated_calls, max_consecutive_run, sequence_repeated, loop_warning)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_row, seq, ts, turn_id, task_id, int(api_call_count), int(message_count),
+                 int(bool(interrupted)), int(bool(failed)), turn_exit_reason, tokens["prompt_tokens"],
+                 tokens["cached_tokens"], tokens["completion_tokens"], tokens["total_tokens"],
+                 analysis.tool_call_count, canonical_json(list(analysis.hashes)), analysis.sequence_hash,
+                 analysis.repeated_calls, analysis.max_consecutive_run, sequence_repeated,
+                 ",".join(kinds) if kinds else None),
+            )
+            turn_row = int(cur.lastrowid)
+            conn.execute("UPDATE sessions SET turn_count = turn_count + 1 WHERE id = ?", (session_row,))
+            for kind in kinds:
+                conn.execute(
+                    "INSERT INTO loop_warnings(session_row, turn_row, kind, detail, ts) VALUES (?, ?, ?, ?, ?)",
+                    (session_row, turn_row, kind, details[kind], ts),
+                )
+            return turn_row
+
+    def turns_for(self, session_row: int) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM turns WHERE session_row = ? ORDER BY seq", (session_row,))
+
+    def warnings_for(self, session_row: int) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM loop_warnings WHERE session_row = ? ORDER BY id", (session_row,))
+
+    # -- compactions ----------------------------------------------------------------------
+
+    def record_compaction_started(
+        self, session_row: int, *, attempt_id: str, trigger: str | None = None,
+        approx_tokens: int | None = None, focus_topic: str | None = None,
+        message_count: int | None = None, now: float | None = None,
+    ) -> None:
+        self._write(
+            "INSERT OR IGNORE INTO compactions(session_row, attempt_id, trigger, approx_tokens, focus_topic, "
+            "message_count, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (session_row, attempt_id, trigger, _opt_int(approx_tokens), focus_topic, _opt_int(message_count), _now(now)),
+        )
+
+    def record_compaction_ended(self, session_row: int, *, attempt_id: str, committed: bool, now: float | None = None) -> None:
+        self._ensure_writable()
+        ts = _now(now)
+        with self._lock:
+            conn = self._ensure()
+            conn.execute(
+                "INSERT OR IGNORE INTO compactions(session_row, attempt_id, started_at) VALUES (?, ?, ?)",
+                (session_row, attempt_id, ts),
+            )
+            conn.execute(
+                "UPDATE compactions SET ended_at = ?, committed = ? WHERE session_row = ? AND attempt_id = ?",
+                (ts, int(bool(committed)), session_row, attempt_id),
+            )
+
+    def compaction_count(self, session_row: int) -> int:
+        return int(self._read("SELECT COUNT(*) FROM compactions WHERE session_row = ?", (session_row,))[0][0])
+
+    # -- aggregated reads -----------------------------------------------------------------
+
+    def counts(self) -> dict[str, int]:
+        rows = self._read(
+            "SELECT (SELECT COUNT(*) FROM sessions) AS sessions, (SELECT COUNT(*) FROM api_calls) AS api_calls, "
+            "(SELECT COUNT(*) FROM turns) AS turns, (SELECT COUNT(*) FROM loop_warnings) AS loop_warnings, "
+            "(SELECT COUNT(*) FROM compactions) AS compactions"
+        )
+        return {key: int(rows[0][key]) for key in rows[0].keys()}
+
+    def session_metrics(self, session_row: int) -> SessionMetrics:
+        session = self.get_session(session_row)
+        if session is None:
+            raise KeyError(f"no session row {session_row}")
+        return session_metrics(
+            session, self.api_calls_for(session_row), self.turns_for(session_row),
+            compactions=self.compaction_count(session_row),
+        )
+
+    def all_session_metrics(self, *, limit: int | None = None) -> tuple[list[SessionMetrics], SessionMetrics]:
+        """Per-session metrics (newest first) plus an exact aggregate over every API call."""
+        metrics: list[SessionMetrics] = []
+        latencies: list[float | None] = []
+        for session in self.session_rows(limit=limit):
+            row_id = int(session["id"])
+            calls = self.api_calls_for(row_id)
+            latencies.extend(call["latency_ms"] for call in calls)
+            metrics.append(session_metrics(
+                session, calls, self.turns_for(row_id), compactions=self.compaction_count(row_id),
+            ))
+        return metrics, aggregate(metrics, latencies=latencies)

@@ -1,0 +1,8 @@
+name: cache-aware-telemetry
+version: "0.1.0"
+description: "Pass-through context engine that records prompt-cache hit ratio, token buckets, tool-call hashes, loop warnings and per-call latency to a local SQLite DB (Phase 1 of Cache-Aware Context). Behaviour identical to the built-in compressor. Activate with context.engine: cache-aware-telemetry."
+author: ffazecaldy
+# Own discovery (plugins/context_engine), one active engine selected via `context.engine`;
+# the general plugin scanner must not import it as a standalone plugin.
+kind: exclusive
+provides_hooks: []
