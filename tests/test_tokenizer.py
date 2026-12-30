@@ -30,8 +30,8 @@ def test_tokenize_keeps_whole_identifier_and_sub_tokens():
 
 
 def test_paths_dots_and_operators_split_naturally():
-    tokens = Tokenizer().tokenize("agent/turn_usage.py:42 -> C:\\Users\\x.md")
-    for expected in ("agent", "turn_usage", "turn", "usage", "py", "42", "users", "md"):
+    tokens = Tokenizer().tokenize("agent/turn_usage.py:42 -> D:\\src\\pkg\\x.md")
+    for expected in ("agent", "turn_usage", "turn", "usage", "py", "42", "src", "pkg", "md"):
         assert expected in tokens
     assert ":" not in tokens and "\\" not in tokens
 

@@ -1,7 +1,7 @@
 """Runtime data locations.
 
 The telemetry database is kept OUTSIDE any synced/source folder by default
-(``%LOCALAPPDATA%\\cache-aware-context\\telemetry.db`` on Windows) so OneDrive / cloud sync
+(``%LOCALAPPDATA%\\cache-aware-context\\telemetry.db`` on Windows) so cloud sync
 never fights SQLite file locks. Override with ``CACHE_AWARE_CONTEXT_DB=<path>``.
 """
 

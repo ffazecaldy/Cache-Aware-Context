@@ -4,17 +4,17 @@ Everything below was **read from source** in the local hermes-agent checkout and
 the real loader** by `scripts/verify_hermes_load.py` (33/33 checks, see §9). Nothing is inferred
 from docs alone. Line numbers refer to the checkout at the time of writing.
 
-## 0. Source of truth and runtime facts (this machine)
+## 0. Source of truth and runtime facts (as verified on the author's machine; placeholders, no local paths)
 
 | Fact | Value | How verified |
 |---|---|---|
-| Checkout (read-only for this project) | `C:\Users\Admin\AppData\Local\hermes\hermes-agent` | `pip show hermes-agent` → editable location |
+| Checkout (read-only for this project) | `<path-to-hermes-agent>` (the local hermes-agent source checkout) | `pip show hermes-agent` → editable location |
 | Git HEAD | `a6a705983d` (2026-12-19) | `git log -1` in the checkout |
 | Version labels | `pyproject.toml` 1.0.6 · `install-stamp.json` displayVersion 1.0.8 · dev-venv dist metadata 0.21.3 (stale) | files + `importlib.metadata.version` |
-| `HERMES_HOME` (active profile `default`) | `C:\Users\Admin\AppData\Local\hermes` | `hermes config path`, `echo $HERMES_HOME` |
-| `config.yaml` | `C:\Users\Admin\AppData\Local\hermes\config.yaml` — **no `context:` section** (built-in compressor), no `plugins.isolation` (→ `in_process`), model `glm-5.4` / provider `zai` / `api_mode: chat_completions` | `grep` of the file |
-| User plugin directory | `C:\Users\Admin\AppData\Local\hermes\plugins\` (exists; `user_plugins_dir()` in `plugins/plugin_loader.py:102`) | `ls` |
-| **Runtime interpreter that runs in-process plugins** | `installs\902a4fe5d10abbac\environments\2e638c31c87d4227bff5a4e0ebbee744\venv` → **Python 3.14.9, numpy 2.5.5** | launcher `bin\hermes.cmd` → `tools\python-3.14.7…` bootstrap → isolated runtime; `python -c "import numpy"` |
+| `HERMES_HOME` (active profile `default`) | `$HERMES_HOME` | `hermes config path`, `echo $HERMES_HOME` |
+| `config.yaml` | `$HERMES_HOME/config.yaml` — **no `context:` section** (built-in compressor), no `plugins.isolation` (→ `in_process`), model `glm-5.4` / provider `zai` / `api_mode: chat_completions` | `grep` of the file |
+| User plugin directory | `$HERMES_HOME/plugins/` (exists; `user_plugins_dir()` in `plugins/plugin_loader.py:102`) | `ls` |
+| **Runtime interpreter that runs in-process plugins** | `$HERMES_HOME/installs/<install-id>/environments/<runtime-hash>/venv` → **Python 3.14.9, numpy 2.5.5** | launcher `bin\hermes.cmd` → bundled Python bootstrap → isolated runtime; `python -c "import numpy"` |
 | Dev venv (not what sessions run) | `hermes-agent\venv` → Python 3.11.15, numpy 2.4.6, sqlite 3.53.1 | `venv\Scripts\python.exe --version` |
 | Isolation default | `in_process` (`hermes_cli/plugin_isolation.py:110 isolation_mode`) | source |
 | Cache usage key mapping | `prompt_tokens_details.cached_tokens` / `cache_read_input_tokens` / `prompt_cache_hit_tokens` / `cached_tokens` → canonical `cache_read_tokens` (`agent/usage_pricing.py:683-697`) | source |

@@ -103,7 +103,8 @@ cache-aware-context search "reciprocal rank fusion" --mode bm25 --json
 ## Quick start
 
 ```bash
-cd "C:\Users\Admin\OneDrive - Florian Elmazi\Documenti\ProgettiAtigravity\Cache-Aware Context"
+git clone https://github.com/ffazecaldy/Cache-Aware-Context.git
+cd Cache-Aware-Context
 uv venv --python 3.11 .venv
 uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 
@@ -147,7 +148,7 @@ hermes config set memory.provider builtin
 .venv/Scripts/python.exe -m pytest                 # 167 tests — payloads shaped like the real Hermes contract
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
 # end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 55/55 checks
-"<hermes runtime python>" scripts/verify_hermes_load.py --hermes-src "C:\Users\Admin\AppData\Local\hermes\hermes-agent"
+"<hermes runtime python>" scripts/verify_hermes_load.py --hermes-src "<path-to-hermes-agent>"
 ```
 
 Layout: `src/cache_aware_context/{telemetry,retrieval,plugin,hermes_plugin}` · `tests/` · `benchmarks/` · `docs/` · `scripts/`.

@@ -1,6 +1,6 @@
 """Shared test doubles that mirror the REAL Hermes contract payloads.
 
-Sources (hermes-agent @ C:\\Users\\Admin\\AppData\\Local\\hermes\\hermes-agent):
+Sources (hermes-agent @ <path-to-hermes-agent>, the read-only local checkout):
 - ``agent/turn_usage.py:199-208``  -> the 8-key ``usage_dict`` passed to ``update_from_response()``
 - ``agent/context_engine/contract.py`` -> ``_freeze`` / ``TurnSnapshot`` (read-only snapshots)
 - OpenAI-format assistant rows with ``tool_calls`` (``{"function": {"name", "arguments": <json str>}}``)

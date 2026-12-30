@@ -33,7 +33,7 @@ CacheAwareTelemetryEngine  (src/cache_aware_context/plugin/engine.py)  — subcl
          ▼
 TelemetryStore  (telemetry/store.py)  SQLite, WAL, one connection per engine, RLock, multi-process safe
    tables: sessions · api_calls · turns · compactions · loop_warnings · meta
-   location: %LOCALAPPDATA%\cache-aware-context\telemetry.db   (CACHE_AWARE_CONTEXT_DB overrides; never inside OneDrive)
+   location: %LOCALAPPDATA%\cache-aware-context\telemetry.db   (CACHE_AWARE_CONTEXT_DB overrides; never inside a cloud-synced folder)
          ▼
 analyzer.py  (pure functions)  →  cli.py `report` (table / --json)
 ```
@@ -109,7 +109,7 @@ Integration seams: `HybridEngine.index_path()` (CLI `index`), `HybridEngine.sear
 `--mode bm25|vector|hybrid`), and the Hermes `MemoryProvider` `cache-aware-memory`
 (`plugin/memory_provider.py`): `sync_turn` / `on_pre_compress` index turns and compacted context,
 `prefetch` injects a `<memory>` block, `cache_memory_search` / `cache_memory_add` are agent tools.
-Index DB: `%LOCALAPPDATA%\cache-aware-context\memory.db` (outside OneDrive; shared by the CLI and the provider).
+Index DB: `%LOCALAPPDATA%\cache-aware-context\memory.db` (outside any cloud-synced folder; shared by the CLI and the provider).
 
 Benchmarks (`docs/BENCHMARKS_PHASE2.md`, Hermes runtime Python 3.14.9 / numpy 2.5.5, dim 384, 60 queries):
 
@@ -151,7 +151,7 @@ acceptable for a zero-framework baseline that runs inside the Hermes process.
 
 - In-process plugins run in Hermes's isolated runtime (**Python 3.14.9, numpy 2.5.5** on this
   machine, not the 3.11 dev venv). Phase 1 is stdlib-only; Phase 2 uses stdlib + `numpy`.
-- The telemetry and memory DBs live outside any synced folder (OneDrive SQLite locks); WAL + busy
+- The telemetry and memory DBs live outside any synced folder (cloud-sync SQLite locks); WAL + busy
   timeout for desktop app + CLI + gateway writers.
 - `plugins.isolation: host` (remote proxy) is untested; the active home uses `in_process`.
 - Config-driven activation needs a gateway/app restart **and a new session**: the engine/provider is

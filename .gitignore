@@ -20,7 +20,7 @@ htmlcov/
 .env.*
 *.log
 
-# OS / OneDrive
+# OS / cloud-sync junk
 .DS_Store
 Thumbs.db
 desktop.ini
