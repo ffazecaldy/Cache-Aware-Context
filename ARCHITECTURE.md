@@ -121,24 +121,50 @@ Benchmarks (`docs/BENCHMARKS_PHASE2.md`, Hermes runtime Python 3.14.9 / numpy 2.
 Pure-Python BM25 scoring and NumPy integer matmul are the hot spots; both are linear in corpus size and
 acceptable for a zero-framework baseline that runs inside the Hermes process.
 
-## Phase 3 — prefix-stable context packer, DAG pruning, loop guardrail
+## Phase 3 — prefix-stable packer, session DAG pruning, loop guardrail (done, `src/cache_aware_context/packer/` + `plugin/cache_aware_engine.py`)
 
-- **Static prefix**: system prompt + tool schemas + stable instructions, never rewritten mid-session.
-- **Dynamic suffix**: candidate blocks (recent turns, summaries, retrieved passages) valued by
-  relevance, weighted by tokens, chosen by a **0/1 knapsack** under `budget = context_length − reserve`;
-  deterministic tie-breaks so identical inputs give identical requests (cache prefix preserved).
-- **Session DAG**: nodes are messages/summaries identified by `message_uid`, edges by lineage
-  (`parent_session_id`, compression continuations, absorbed uids); pruning selects a connected
-  subgraph inside the budget instead of a flat window.
-- **Loop guardrail**: Phase 1's online hashes feed `select_context()`; a `consecutive_run` /
-  `sequence_repeat` detection injects a deterministic notice (or prunes the repeated tool output).
-  Hard blocking of a tool call belongs to the general-plugin `pre_tool_call` hook, not to a context
-  engine — kept as a separate, optional component.
-- `prune_tool_results_only()` and `cold_cache`/`turn_start` hints are used to trim re-sent tool output
-  only when the provider cache has already expired (no cache break).
-- The Phase 2 engine already exposes the verbs Phase 3 needs: `select_context()` can call
-  `HybridEngine.search()` to choose the dynamic suffix, and `on_turn_snapshot` carries the tool-call hashes
-  for the loop detector.
+```
+Hermes host  ── select_context(request_messages, budget_tokens=context_length)  every turn
+      │
+      ▼
+CacheAwareContextEngine  (subclass of the Phase 1 telemetry engine: compaction still delegated to the stock compressor)
+  ├── Zone A  PrefixLock  ─ leading `system` messages → Blocks (pinned) → SHA-256 fingerprint, locked once per session;
+  │                        same objects returned every turn; re-locked only by a controlled reset (host changed the system
+  │                        prompt / session reset / compaction commit bumps a generation counter)
+  ├── Zone B  SessionDAG  ─ user → tool_call → tool_result nodes (signature = name::sha1(args), status ok/error, state hash)
+  │      └ dead-end branch = ≥ min_run consecutive error results without a state change
+  │        → collapsed into one deterministic Lesson-Learned node (attempted signatures, reason, count, original ids)
+  │          the pruned tool outputs are replaced in place by stubs; the branch's last result carries the lesson text
+  ├── LoopGuardrail ── Phase 1 hashes (tool_call_hash) over the last 16 calls: 3 identical in a row, or a 2-4 call cycle
+  │        repeated → circuit-breaker steering `system` message inserted before the trailing user message
+  │        (never when the request does not end with a user turn), logged to guardrail_interventions
+  ├── 0/1 knapsack ── only when the assembled request exceeds threshold_percent × context_length − reserve:
+  │        costs discretised UP to 32-token quanta (exact DP, classic items×capacity table; greedy above 2M cells),
+  │        pinned = incoming message / images / assistant tool_call rows; utility = kind weight × recency
+  │        repack hysteresis: pack the free blocks to 60 % of the room and REMEMBER the layout (the host hands the
+  │        full history every turn), so following turns append untouched → pure-append requests stay cache hits
+  │        dropped blocks are stubbed in place (message count and roles never change → structurally valid request)
+  └── optional hybrid retrieval (Phase 2) → `<cache-aware-memory>` block before the trailing user message
+
+  fail-safe: any exception / malformed input → None (byte-identical request) + warning; None whenever nothing changed
+  telemetry: context_packs (fingerprint, prefix/dynamic tokens, budget, dropped, method, guardrail kind, latency)
+```
+
+Benchmark (`docs/BENCHMARKS_PHASE3.md`, 40 simulated sessions / 1,311 turns, Hermes runtime, exact-prefix cache model,
+cached input priced at 1/5.4):
+
+| Variant | Prefix stability | Cache hit | Uncached tokens | Cost vs naive | Pack p50 / p95 |
+|---|---:|---:|---:|---:|---|
+| naive-rewrite (re-rendered system prompt + head drop) | 0.0 % | 0.0 % | 14,962,463 | 100 % | 1.61 / 8.18 ms |
+| sliding-window (static prefix + head drop) | 100 % | 10.3 % | 13,419,158 | 91.6 % | 1.60 / 8.26 ms |
+| cache-aware (Zone A lock + knapsack + DAG + guardrail) | 100 % | 69.1 % | 3,718,819 | 35.2 % | 1.28 / 2.66 ms |
+
+17 dead-end branches collapsed (46,231 tokens of traceback evicted); guardrail precision / recall 100 % (3 injected loops,
+0 false positives); −64.8 % cost vs naive-rewrite, −61.6 % vs sliding-window. The remaining misses are the repack turns
+themselves (one layout change per ~5 turns) — the price of a bounded window under exact-prefix caching.
+
+Hard blocking of a tool call belongs to the general-plugin `pre_tool_call` hook, not to a context engine — kept as a
+separate, optional component for Phase 4 if the steering message proves insufficient.
 
 ## Phase 4 — A/B benchmark and release
 

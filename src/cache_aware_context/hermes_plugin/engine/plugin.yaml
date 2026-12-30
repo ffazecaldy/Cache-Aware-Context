@@ -1,0 +1,8 @@
+name: cache-aware-context
+version: "0.2.0"
+description: "Unified cache-aware context engine: Phase 1 telemetry + Phase 2 hybrid retrieval (optional) + Phase 3 prefix-stable 0/1-knapsack context packer, auditable session-DAG dead-end pruning and deterministic loop guardrail inside select_context(). Fail-safe: returns None (byte-identical request) whenever nothing needs changing or on any error. Activate with context.engine: cache-aware-context."
+author: ffazecaldy
+# Own discovery (plugins/context_engine), one active engine selected via `context.engine`;
+# the general plugin scanner must not import it as a standalone plugin.
+kind: exclusive
+provides_hooks: []

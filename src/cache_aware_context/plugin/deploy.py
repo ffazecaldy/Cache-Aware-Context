@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .engine import ENGINE_NAME
+from .cache_aware_engine import ENGINE_NAME_FULL
 from .memory_provider import PROVIDER_NAME
 
 
@@ -36,8 +37,9 @@ class PluginSpec:
 
 
 ENGINE_PLUGIN = PluginSpec(ENGINE_NAME, "context.engine", "hermes_plugin", "register_context_engine")
+FULL_PLUGIN = PluginSpec(ENGINE_NAME_FULL, "context.engine", "hermes_plugin/engine", "register_context_engine")
 MEMORY_PLUGIN = PluginSpec(PROVIDER_NAME, "memory.provider", "hermes_plugin/memory", "register_memory_provider")
-PLUGINS: tuple[PluginSpec, ...] = (ENGINE_PLUGIN, MEMORY_PLUGIN)
+PLUGINS: tuple[PluginSpec, ...] = (ENGINE_PLUGIN, FULL_PLUGIN, MEMORY_PLUGIN)
 
 #: Backwards-compatible aliases for the Phase 1 engine plugin.
 PLUGIN_DIR_NAME = ENGINE_NAME
@@ -98,13 +100,17 @@ def enable_instructions(hermes_home: str | Path | None = None, *, specs: tuple[P
     """Exact commands that activate the deployed plugins (config only; take effect after a gateway/app restart)."""
     home = resolve_hermes_home(hermes_home)
     config = home / "config.yaml"
+    engines = [s for s in specs if s.config_key == "context.engine"]
+    others = [s for s in specs if s.config_key != "context.engine"]
     lines = [f"1) Activate — edit {config} (or use `hermes config set`):"]
-    for spec in specs:
-        lines.append(f"     hermes config set {spec.config_key} {spec.name}")
+    if engines:
+        lines.append("     context.engine — choose ONE (the full engine supersedes the telemetry engine when enabled):")
+        lines.extend(f"         hermes config set {spec.config_key} {spec.name}" for spec in engines)
+    lines.extend(f"     hermes config set {spec.config_key} {spec.name}" for spec in others)
     lines += [
         "2) Restart the gateway or Desktop app so long-running agents are rebuilt, then start a NEW session.",
         "3) Read the Phase 1 baseline:  cache-aware-context report",
         "4) Query the memory index:     cache-aware-context search \"<query>\"",
-        f"5) Revert any time:            hermes config set context.engine compressor   /   hermes config set memory.provider builtin",
+        "5) Revert any time:            hermes config set context.engine compressor   /   hermes config set memory.provider builtin",
     ]
     return "\n".join(lines)

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from cache_aware_context.plugin.deploy import (
-    ENGINE_PLUGIN, MARKER, MEMORY_PLUGIN, PLUGINS, DeployError, deploy, deploy_one, enable_instructions,
+    ENGINE_PLUGIN, FULL_PLUGIN, MARKER, MEMORY_PLUGIN, PLUGINS, DeployError, deploy, deploy_one, enable_instructions,
     plugin_target_dir, resolve_hermes_home,
 )
 
@@ -23,31 +23,32 @@ def test_resolve_hermes_home(monkeypatch, tmp_path):
 
 
 def test_plugin_specs():
-    assert [s.name for s in PLUGINS] == ["cache-aware-telemetry", "cache-aware-memory"]
-    assert ENGINE_PLUGIN.config_key == "context.engine" and MEMORY_PLUGIN.config_key == "memory.provider"
-    assert MARKER == "register_context_engine" and MEMORY_PLUGIN.marker == "register_memory_provider"
+    assert [s.name for s in PLUGINS] == ["cache-aware-telemetry", "cache-aware-context", "cache-aware-memory"]
+    assert ENGINE_PLUGIN.config_key == FULL_PLUGIN.config_key == "context.engine" and MEMORY_PLUGIN.config_key == "memory.provider"
+    assert MARKER == "register_context_engine" and FULL_PLUGIN.marker == "register_context_engine" and MEMORY_PLUGIN.marker == "register_memory_provider"
 
 
 def test_deploy_writes_self_contained_plugin_dirs(tmp_path):
     targets = deploy(tmp_path)
-    assert targets == [tmp_path / "plugins" / "cache-aware-telemetry", tmp_path / "plugins" / "cache-aware-memory"]
-    assert plugin_target_dir(tmp_path) == targets[0] and plugin_target_dir(tmp_path, MEMORY_PLUGIN) == targets[1]
-    for target, marker in zip(targets, ("register_context_engine", "register_memory_provider")):
+    names = ["cache-aware-telemetry", "cache-aware-context", "cache-aware-memory"]
+    assert targets == [tmp_path / "plugins" / n for n in names]
+    assert plugin_target_dir(tmp_path) == targets[0] and plugin_target_dir(tmp_path, MEMORY_PLUGIN) == targets[2]
+    for target, module in zip(targets, ("engine", "cache_aware_engine", "memory_provider")):
         init_text = (target / "__init__.py").read_text(encoding="utf-8")
         # loader heuristics (plugins/context_engine, plugins/memory): first 8 KB mention the registration call
-        assert marker in init_text[:8192] and "MemoryProvider" in init_text[:8192] or marker == "register_context_engine"
-        assert "def register(ctx):" in init_text
+        assert "def register(ctx):" in init_text and "cache_aware_context.plugin." + module in init_text
         manifest = (target / "plugin.yaml").read_text(encoding="utf-8")
         assert f"name: {target.name}" in manifest and "kind: exclusive" in manifest
         pkg = target / "cache_aware_context"
-        assert (pkg / "plugin" / "engine.py").exists() and (pkg / "plugin" / "memory_provider.py").exists()
-        assert (pkg / "retrieval" / "bm25.py").exists() and not (pkg / "hermes_plugin").exists()
+        assert (pkg / "plugin" / "engine.py").exists() and (pkg / "plugin" / "cache_aware_engine.py").exists() and (pkg / "plugin" / "memory_provider.py").exists()
+        assert (pkg / "retrieval" / "bm25.py").exists() and (pkg / "packer" / "prefix_packer.py").exists() and not (pkg / "hermes_plugin").exists()
         assert not list(pkg.rglob("__pycache__")) and not list(pkg.rglob("*.pyc"))
     assert deploy(tmp_path) == targets  # idempotent redeploy
     instructions = enable_instructions(tmp_path)
     assert instructions.count("hermes config set context.engine cache-aware-telemetry") == 1
+    assert instructions.count("hermes config set context.engine cache-aware-context") == 1
     assert instructions.count("hermes config set memory.provider cache-aware-memory") == 1
-    assert str(tmp_path / "config.yaml") in instructions and "context.engine compressor" in instructions
+    assert "choose ONE" in instructions and str(tmp_path / "config.yaml") in instructions and "context.engine compressor" in instructions
 
 
 def test_deploy_single_spec(tmp_path):
@@ -83,6 +84,7 @@ def _load_like_plugin_loader(target: Path, module_name: str):
 
 @pytest.mark.parametrize("spec, namespace, ctx_attr", [
     (ENGINE_PLUGIN, "_cac_test_user_context_engine.p0123456789abcdef", "register_context_engine"),
+    (FULL_PLUGIN, "_cac_test_user_context_engine.p0123456789abcdef", "register_context_engine"),
     (MEMORY_PLUGIN, "_cac_test_user_memory.p0123456789abcdef", "register_memory_provider"),
 ])
 def test_deployed_plugins_register_under_synthetic_namespace(tmp_path, spec, namespace, ctx_attr):
@@ -103,10 +105,12 @@ def test_deployed_plugins_register_under_synthetic_namespace(tmp_path, spec, nam
         ctx = Ctx()
         module.register(ctx)
         assert ctx.provider is not None
-        expected = f"{name}.cache_aware_context.plugin." + ("engine" if spec is ENGINE_PLUGIN else "memory_provider")
+        leaf = {ENGINE_PLUGIN.name: "engine", FULL_PLUGIN.name: "cache_aware_engine", MEMORY_PLUGIN.name: "memory_provider"}[spec.name]
+        expected = f"{name}.cache_aware_context.plugin.{leaf}"
         assert type(ctx.provider).__module__ == expected  # the VENDORED copy, not the repo package
-        sibling = importlib.import_module(f"{name}.cache_aware_context.retrieval.bm25")
-        assert hasattr(sibling, "BM25Index")
+        assert ctx.provider.name == spec.name
+        sibling = importlib.import_module(f"{name}.cache_aware_context.packer.prefix_packer")
+        assert hasattr(sibling, "knapsack_select")
     finally:
         for key in [k for k in sys.modules if k == name or k.startswith(name + ".") or k.startswith(name.rpartition(".")[0])]:
             del sys.modules[key]

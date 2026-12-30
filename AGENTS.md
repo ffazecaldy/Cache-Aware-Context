@@ -73,7 +73,9 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dep
 .venv/Scripts/python.exe -m cache_aware_context deploy --hermes-home "<path>"
 
 # enable (config only; gateway/app restart + NEW session required — the engine is chosen per agent build):
-#   hermes config set context.engine cache-aware-telemetry   ·   hermes config set memory.provider cache-aware-memory
+#   hermes config set context.engine cache-aware-context     (unified: telemetry + packer + guardrail)  OR
+#   hermes config set context.engine cache-aware-telemetry   (Phase 1 pass-through only)  — choose ONE
+#   hermes config set memory.provider cache-aware-memory     (optional Phase 2 provider)
 # read the baseline / use the hybrid memory
 .venv/Scripts/python.exe -m cache_aware_context report [--json] [--limit N]
 .venv/Scripts/python.exe -m cache_aware_context index <path> [--include py,md] [--exclude tests,*.pb]
@@ -83,7 +85,7 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dep
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000 --out docs/BENCHMARKS_PHASE2.md
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --out docs/BENCHMARKS_PHASE3.md
 
-# end-to-end check through the REAL Hermes loaders (read-only on Hermes; temp HERMES_HOME)
+# end-to-end check through the REAL Hermes loaders (read-only on Hermes; temp HERMES_HOME): 89/89 checks
 "<HERMES runtime python>" scripts/verify_hermes_load.py --hermes-src "<path-to-hermes-agent>"
 ```
 

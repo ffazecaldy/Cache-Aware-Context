@@ -27,7 +27,7 @@ from ..paths import default_db_path
 from .analyzer import SessionMetrics, aggregate, session_metrics
 from .loopguard import MIN_SEQUENCE_LEN, WARNING_SEQUENCE_REPEAT, SequenceAnalysis, canonical_json
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: guardrail_interventions + context_packs (additive; IF NOT EXISTS DDL)
 
 #: Canonical usage buckets exactly as Hermes builds ``usage_dict`` (agent/turn_usage.py:199-208).
 USAGE_INT_KEYS = (
@@ -134,6 +134,33 @@ CREATE TABLE IF NOT EXISTS loop_warnings (
     ts          REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_warnings_session ON loop_warnings(session_row, id);
+
+CREATE TABLE IF NOT EXISTS guardrail_interventions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    turn_row    INTEGER REFERENCES turns(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    message     TEXT NOT NULL,
+    ts          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_guardrail_session ON guardrail_interventions(session_row, id);
+
+CREATE TABLE IF NOT EXISTS context_packs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_row     INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    fingerprint     TEXT NOT NULL,
+    prefix_tokens   INTEGER NOT NULL,
+    dynamic_tokens  INTEGER NOT NULL,
+    budget_tokens   INTEGER NOT NULL,
+    selected_count  INTEGER NOT NULL,
+    dropped_count   INTEGER NOT NULL,
+    method          TEXT NOT NULL,
+    guardrail_kind  TEXT,
+    latency_ms      REAL,
+    ts              REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_packs_session ON context_packs(session_row, id);
 """
 
 
@@ -392,6 +419,39 @@ class TelemetryStore:
 
     def warnings_for(self, session_row: int) -> list[sqlite3.Row]:
         return self._read("SELECT * FROM loop_warnings WHERE session_row = ? ORDER BY id", (session_row,))
+
+    # -- phase 3: guardrail interventions + context packs ---------------------------------------
+
+    def record_guardrail_intervention(
+        self, session_row: int, *, kind: str, detail: str = "", message: str = "",
+        turn_row: int | None = None, now: float | None = None,
+    ) -> int:
+        """One row per loop-guardrail steering message injected into a request."""
+        cursor = self._write(
+            "INSERT INTO guardrail_interventions(session_row, turn_row, kind, detail, message, ts) VALUES (?, ?, ?, ?, ?, ?)",
+            (session_row, turn_row, kind, detail or "", message or "", _now(now)),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def record_context_pack(
+        self, session_row: int, *, fingerprint: str, prefix_tokens: int, dynamic_tokens: int, budget_tokens: int,
+        selected_count: int, dropped_count: int, method: str, guardrail_kind: str | None = None,
+        latency_ms: float | None = None, now: float | None = None,
+    ) -> int:
+        """One row per ``select_context`` that changed the request (Zone A fingerprint + Zone B outcome)."""
+        cursor = self._write(
+            "INSERT INTO context_packs(session_row, fingerprint, prefix_tokens, dynamic_tokens, budget_tokens, "
+            "selected_count, dropped_count, method, guardrail_kind, latency_ms, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_row, fingerprint, int(prefix_tokens), int(dynamic_tokens), int(budget_tokens), int(selected_count),
+             int(dropped_count), method, guardrail_kind, latency_ms, _now(now)),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def guardrail_rows(self, session_row: int) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM guardrail_interventions WHERE session_row = ? ORDER BY id", (session_row,))
+
+    def pack_rows(self, session_row: int) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM context_packs WHERE session_row = ? ORDER BY id", (session_row,))
 
     # -- compactions ----------------------------------------------------------------------
 

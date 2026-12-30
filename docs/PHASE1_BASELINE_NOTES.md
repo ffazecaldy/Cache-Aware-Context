@@ -3,7 +3,7 @@
 Generic, anonymized engineering findings. No session IDs, PIDs, paths or timestamps from any machine
 belong in this file (see `AGENTS.md` → public-repo security rule).
 
-## Finding 1 (first attempt) — no live telemetry: the engine never loaded in the live session
+## Finding 1 — no live telemetry in a session that predates the config change
 
 **Symptom.** `context.engine: cache-aware-telemetry` was set while a chat session was already running;
 after several tool calls the telemetry DB had schema but **0 rows in every table**, and the agent log showed
@@ -50,4 +50,19 @@ cache-aware-context report
 
 ## Live results
 
-See the "Live run" section below once a post-restart session has been recorded.
+### Attempt 2 (after a Desktop-app restart, post-fix)
+
+- The engine **loaded in the real gateway process**: a new desktop session created after the restart wrote its
+  `sessions` row at creation time (`on_session_start` → `upsert_session`, platform `desktop`, model `glm-5.4`,
+  engine version recorded) — the loader, the ABC subclass and the telemetry store all work live. No API call was
+  made in that session yet, so `api_calls = 0` there.
+- The restart was of the Desktop app only; the gateway process kept running, so the long-running chat that
+  started *before* the config change kept its warm agent (built-in compressor) — its turns are not in the
+  telemetry DB. A `hermes gateway restart` (or simply using the new session) is what produces `api_calls` rows.
+- **Does GLM-5.4 on z.ai populate cached-token counts?** Yes. Hermes's own session accounting for that live
+  multi-turn chat (115 API calls, 104 tool calls — same `usage_dict` normaliser the engine receives) shows,
+  as an anonymised aggregate: `cache_read_tokens / (input + cache_read + cache_write) ≈ 97 %`,
+  `cache_write_tokens = 0`. So `prompt_tokens_details.cached_tokens` is populated and Phase 1's
+  `cache_hit_ratio` will be exact once the engine is attached to a session.
+
+### Attempt 1 (first try) — no live telemetry: the engine never loaded in the live session

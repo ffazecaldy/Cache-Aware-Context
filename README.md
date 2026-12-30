@@ -14,9 +14,9 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?labelColor=1c2333)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
-[![Phase 2 · hybrid retrieval](https://img.shields.io/badge/Phase-2%20·%20hybrid%20retrieval-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-167%20passed-2da44f?labelColor=1c2333)](tests/)
-[![Real loader](https://img.shields.io/badge/Hermes%20loader-55%2F55%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
+[![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
+[![Tests](https://img.shields.io/badge/pytest-231%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Real loader](https://img.shields.io/badge/Hermes%20loader-89%2F89%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
 
@@ -26,8 +26,8 @@ Long agent sessions lose time and money on three things this plugin removes:
 
 | Problem | What Cache-Aware Context does | Phase |
 |---|---|---|
-| **Cold prompt caches** — every rewrite of the context prefix re-sends the whole prompt uncached | Measures the real hit rate first, then keeps an immutable prefix and packs only a dynamic suffix | 1 → 3 |
-| **Repetitive tool-call / marathon-thinking loops** | Deterministic tool-call hashing flags repeated calls and repeated sequences; feeds a loop guardrail | 1 → 3 |
+| **Cold prompt caches** — every rewrite of the context prefix re-sends the whole prompt uncached | Measures the real hit rate first, then locks an immutable prefix and packs only a dynamic suffix | 1 → 3 |
+| **Repetitive tool-call / marathon-thinking loops** | Deterministic tool-call hashing flags repeated calls and repeated sequences; a circuit-breaker steering message breaks the loop | 1 → 3 |
 | **Weak retrieval inside long contexts** | From-scratch hybrid engine — BM25 + int8-quantized vectors + Reciprocal Rank Fusion — as a Hermes `MemoryProvider` and CLI | 2 |
 
 Zero frameworks: no LangChain, LlamaIndex, Mem0, Chroma, Qdrant or agent wrappers. The Hermes
@@ -100,6 +100,33 @@ cache-aware-context search "knapsack suffix budget"        # hybrid top-10 with 
 cache-aware-context search "reciprocal rank fusion" --mode bm25 --json
 ```
 
+## Phase 3 — prefix-stable context packer, DAG pruning, loop guardrail
+
+```
+Zone A  PrefixLock ─ system prompt locked once per session (SHA-256 fingerprint, same objects every turn)
+Zone B  SessionDAG ─ dead-end debug branches (failed tool loops) collapsed into one auditable lesson
+        LoopGuardrail ─ 3 identical calls / repeated cycle → circuit-breaker steering before the user's message
+        0/1 knapsack ─ only when over budget: exact DP on 32-token quanta, repack hysteresis, in-place stubs
+```
+
+The unified `cache-aware-context` engine subclasses the Phase 1 telemetry engine (every API call / turn still
+recorded, compaction still delegated to the stock compressor) and packs the request inside `select_context()`.
+It returns `None` (byte-identical request) whenever nothing needs changing and on any error — a live Hermes
+session can never be broken by it. Message count and roles never change: low-utility blocks are *stubbed in
+place*, so the request stays structurally valid and Zone A is never touched.
+
+Benchmark on 40 simulated coding/debug sessions (1,311 turns, exact-prefix cache model, cached input priced at
+1/5.4) — full table in [`docs/BENCHMARKS_PHASE3.md`](docs/BENCHMARKS_PHASE3.md):
+
+| Variant | Prefix stability | Cache hit | Uncached tokens | Cost vs naive |
+|---|---:|---:|---:|---:|
+| naive-rewrite (re-rendered system prompt + head drop) | 0.0 % | 0.0 % | 14,962,463 | 100 % |
+| sliding-window (static prefix + head drop) | 100 % | 10.3 % | 13,419,158 | 91.6 % |
+| **cache-aware** | **100 %** | **69.1 %** | **3,718,819** | **35.2 %** |
+
+Plus 17 dead-end branches collapsed (46k tokens of traceback evicted) and 100 % guardrail precision / recall
+on injected tool-call loops.
+
 ## Quick start
 
 ```bash
@@ -108,11 +135,12 @@ cd Cache-Aware-Context
 uv venv --python 3.11 .venv
 uv pip install --python .venv/Scripts/python.exe -e ".[dev]"
 
-# 1) install both plugins into the active Hermes home (inert until step 2)
+# 1) install the plugins into the active Hermes home (inert until step 2)
 .venv/Scripts/python.exe -m cache_aware_context deploy
 
 # 2) activate — config only; the gateway/desktop must restart, then start a NEW session
-hermes config set context.engine cache-aware-telemetry     # Phase 1 telemetry engine
+hermes config set context.engine cache-aware-context      # unified engine (telemetry + packer + guardrail)
+#   or: hermes config set context.engine cache-aware-telemetry   (Phase 1 pass-through only — choose ONE)
 hermes config set memory.provider cache-aware-memory       # Phase 2 hybrid memory (optional)
 hermes gateway restart                                      # Desktop app: restart the app instead
 
@@ -129,7 +157,7 @@ hermes config set memory.provider builtin
 
 - [x] **Phase 1 — Telemetry pass-through.** Prompt-cache, token, tool-call, loop and latency baseline; CLI report.
 - [x] **Phase 2 — Hybrid retrieval engine.** BM25 + int8-quantized dense index (NumPy) + RRF, structure-aware chunking, pluggable embedders, Hermes `MemoryProvider`, `index`/`search` CLI, reproducible benchmarks.
-- [ ] **Phase 3 — Prefix-stable context packer.** Immutable static prefix + 0/1-knapsack dynamic suffix, session DAG pruning, deterministic loop guardrail.
+- [x] **Phase 3 — Prefix-stable context packer.** Zone A SHA-256 lock, exact 0/1-knapsack suffix packing with repack hysteresis, auditable session-DAG dead-end pruning, deterministic loop guardrail — one unified `ContextEngine`.
 - [ ] **Phase 4 — A/B benchmark suite** (baseline vs engine on real coding tasks) and plugin-catalog compliance.
 
 ## Documentation
@@ -139,19 +167,21 @@ hermes config set memory.provider builtin
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Phase 1–4 design, data flow, metric definitions, loop signals |
 | [`docs/HERMES_PLUGIN_CONTRACT.md`](docs/HERMES_PLUGIN_CONTRACT.md) | The Hermes `ContextEngine` / `MemoryProvider` contract as read from source and exercised through the real loader |
 | [`docs/BENCHMARKS_PHASE2.md`](docs/BENCHMARKS_PHASE2.md) | Reproducible retrieval benchmarks (build time, RAM, p50/p95, recall) |
-| [`docs/PHASE1_BASELINE_NOTES.md`](docs/PHASE1_BASELINE_NOTES.md) | Live-telemetry status on GLM-5.4 and the exact steps to start the baseline |
-| [`AGENTS.md`](AGENTS.md) | Workspace, Git-isolation and zero-framework rules; test and deploy commands |
+| [`docs/BENCHMARKS_PHASE3.md`](docs/BENCHMARKS_PHASE3.md) | Prefix-stable packing vs naive rewriting / sliding window (hit rate, cost, latency, pruned tokens, guardrail accuracy) |
+| [`docs/PHASE1_BASELINE_NOTES.md`](docs/PHASE1_BASELINE_NOTES.md) | Live-telemetry status on GLM-5.4 (z.ai populates cached tokens: ≈97 % hit on a real multi-turn chat) and the exact steps to start the baseline |
+| [`AGENTS.md`](AGENTS.md) | Workspace, Git-isolation, public-repo security and zero-framework rules; test and deploy commands |
 
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 167 tests — payloads shaped like the real Hermes contract
+.venv/Scripts/python.exe -m pytest                 # 231 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
-# end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 55/55 checks
+.venv/Scripts/python.exe benchmarks/bench_phase3.py --sessions 40
+# end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 89/89 checks
 "<hermes runtime python>" scripts/verify_hermes_load.py --hermes-src "<path-to-hermes-agent>"
 ```
 
-Layout: `src/cache_aware_context/{telemetry,retrieval,plugin,hermes_plugin}` · `tests/` · `benchmarks/` · `docs/` · `scripts/`.
+Layout: `src/cache_aware_context/{telemetry,retrieval,packer,plugin,hermes_plugin}` · `tests/` · `benchmarks/` · `docs/` · `scripts/`.
 
 ## License
 

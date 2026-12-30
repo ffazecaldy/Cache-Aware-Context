@@ -266,7 +266,9 @@ Our Phase 1 telemetry never touches `state.db`; it keeps its own DB under `%LOCA
 - `plugin.yaml` `kind: exclusive` keeps the general plugin scanner from importing a context engine / memory
   provider as a standalone plugin (the source-marker coercion does not recognise context engines).
 
-## 8. How Cache-Aware-Context Phase 2 maps onto this contract (`plugin/memory_provider.py`)
+## 8. How Cache-Aware-Context maps onto this contract
+
+### 8.1 Memory provider (`plugin/memory_provider.py`)
 
 | Host call | Provider response | Effect |
 |---|---|---|
@@ -277,9 +279,33 @@ Our Phase 1 telemetry never touches `state.db`; it keeps its own DB under `%LOCA
 | `handle_tool_call("cache_memory_search"/"cache_memory_add")` | JSON string; never raises | agent-callable recall / notes |
 | `on_session_end` / `shutdown` | `engine.save()`; `shutdown` closes | persisted (WAL SQLite) |
 
+### 8.2 Unified context engine (`plugin/cache_aware_engine.py`, Phase 3)
+
+Host facts the packer is built around (verified in `agent/conversation_loop.py:1372-1412`):
+
+- `select_context(api_messages, conversation_messages=<structural clones or None>, incoming_message=<clone>,
+  budget_tokens=engine.context_length)` — `budget_tokens` is the **model window**, so the packer derives its
+  own budget (`threshold_percent × window − reserve`) and acts only when the assembled request exceeds it.
+- The request list is a copy stripped of persistence fields; **history is never mutated** and the engine's
+  output is **not persisted** — the full history arrives again next turn. Hence the remembered layout
+  (repack hysteresis): stubs are re-applied to the same block ids until the next repack.
+- Return contract: `None` = request untouched; otherwise a **non-empty list of dicts** (the host strips
+  persistence fields again). Message count and roles are never changed by this engine — only contents are
+  stubbed in place — so the request stays structurally valid for every OpenAI-compatible provider.
+- `discover_context_engines()` marks a user engine `available` only when it is the configured one (a user
+  engine's code runs only when turned on); other installed engines are listed from their manifest as not
+  available — expected, not a defect.
+- Steering / memory blocks are inserted as `system` rows immediately before the trailing user message, and
+  only when the request ends with a user turn (a system row between tool results may be rejected by some
+  providers); otherwise the decision is logged and re-evaluated next turn.
+- The loop guardrail uses the same `tool_call_hash` / `analyze_sequence` as the telemetry (`loopguard.py`).
+
 ## 9. Verification record
 
-`scripts/verify_hermes_load.py` deploys both plugins into a temp `HERMES_HOME` and drives them through the real
-loaders: **55/55 checks** on the Hermes runtime (Python 3.14.9, numpy 2.5.5) and on the dev venv (3.11.15),
-including `hermes plugins validate` → "Validation passed" for both directories and the general scanner listing
-both as `exclusive` / not enabled.
+`scripts/verify_hermes_load.py` deploys all three plugins into a temp `HERMES_HOME` and drives them through the
+real loaders: **89/89 checks** on the Hermes runtime (Python 3.14.9, numpy 2.5.5) and on the dev venv (3.11.15)
+— both context engines through the host lifecycle (`bind_engine_host` / `observe_turn` /
+`start_engine_attempt`), the unified engine's `select_context` packing (Zone A same objects, dead-end stubs,
+guardrail steering, `context_packs` / `guardrail_interventions` rows, second pass `None`), the memory provider
+(`load_memory_provider`, concurrent writes, persistence), `hermes plugins validate` → "Validation passed" for
+the three directories, and the general scanner listing all three as `exclusive` / not enabled.
