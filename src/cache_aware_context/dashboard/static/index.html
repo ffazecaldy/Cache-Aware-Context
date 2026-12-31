@@ -3,31 +3,47 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hud-token" content="{{HUD_TOKEN}}">
 <title>Cache-Aware Context — live HUD</title>
 <style>
   :root { --bg:#0D1117; --panel:#161B22; --border:#30363D; --text:#E6EDF3; --muted:#8B949E; --green:#10B981; --amber:#F59E0B; --violet:#8B5CF6; --red:#EF4444; --blue:#38BDF8; }
   * { box-sizing:border-box; }
   html, body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
-  header.bar { display:flex; align-items:center; gap:18px; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; }
+  header.bar { display:flex; align-items:center; flex-wrap:wrap; gap:14px; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; z-index:5; }
   .brand { font-weight:700; letter-spacing:.08em; font-size:13px; }
   .brand small { color:var(--muted); font-weight:500; margin-left:8px; letter-spacing:0; }
-  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; box-shadow:0 0 0 3px rgba(255,255,255,.03); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
   .dot.ok { background:var(--green); } .dot.bad { background:var(--red); }
   .muted { color:var(--muted); }
   select { background:#0D1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; max-width:260px; }
   .eng { font-size:12px; font-weight:700; letter-spacing:.06em; padding:3px 10px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
   .eng.locked { color:var(--green); border-color:var(--green); } .eng.repacked { color:var(--amber); border-color:var(--amber); } .eng.pass { color:var(--muted); }
   code.hash { font:12px/1.4 ui-monospace, Consolas, monospace; color:var(--violet); }
+  .btn { background:#21262D; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 11px; font-size:12px; cursor:pointer; }
+  .btn:hover { border-color:var(--muted); }
+  .btn.danger { background:rgba(239,68,68,.14); color:var(--red); border-color:var(--red); font-weight:700; }
+  .btn.active { border-color:var(--blue); color:var(--blue); }
+  .btn:disabled { opacity:.5; cursor:default; }
   main { padding:18px 20px 40px; max-width:1400px; margin:0 auto; }
   .banner { border:1px solid var(--amber); background:rgba(245,158,11,.08); border-radius:10px; padding:14px 18px; margin-bottom:18px; }
   .banner h3 { margin:0 0 6px; color:var(--amber); font-size:14px; }
   .banner pre { background:#0D1117; border:1px solid var(--border); border-radius:6px; padding:8px 12px; margin:8px 0 0; font:12px/1.5 ui-monospace, Consolas, monospace; color:var(--green); white-space:pre-wrap; }
+  .control { display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px; background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 14px; margin-bottom:18px; font-size:12px; }
+  .control .group { display:flex; align-items:center; gap:6px; }
+  .control .muted { font-size:11px; }
   .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:18px; }
   .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
   .card .label { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
   .card .value { font-size:26px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
   .card .sub { font-size:11px; color:var(--muted); margin-top:2px; }
   .green { color:var(--green); } .amber { color:var(--amber); } .violet { color:var(--violet); } .red { color:var(--red); } .blue { color:var(--blue); }
+  .charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:12px; margin-bottom:18px; }
+  .chart { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+  .chart h4 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  .chart svg { width:100%; height:130px; display:block; }
+  .chart .legend { display:flex; gap:14px; font-size:11px; color:var(--muted); margin-top:4px; }
+  .chart .legend i { display:inline-block; width:14px; height:3px; border-radius:2px; margin-right:6px; vertical-align:middle; }
+  .chart .empty { color:var(--muted); font-size:12px; padding:40px 0; text-align:center; }
   .zone { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:18px; }
   .zone h4 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
   .stack { display:flex; height:22px; border-radius:6px; overflow:hidden; background:#21262D; border:1px solid var(--border); }
@@ -38,15 +54,29 @@
   .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:10px; }
   .tabs button { background:transparent; color:var(--muted); border:0; border-bottom:2px solid transparent; padding:8px 12px; font-size:13px; cursor:pointer; }
   .tabs button.active { color:var(--text); border-bottom-color:var(--violet); }
-  .tables { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:6px 10px; overflow:auto; max-height:460px; }
+  .tables { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:6px 10px; overflow:auto; max-height:520px; }
   table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
   th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #21262D; white-space:nowrap; }
-  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); z-index:1; }
   td.num { text-align:right; }
-  .pill { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
+  tr.clickable { cursor:pointer; } tr.clickable:hover td { background:rgba(139,92,246,.08); }
+  tr.expanded td { background:rgba(139,92,246,.12); }
+  tr.detail td { white-space:normal; background:rgba(139,92,246,.06); border-bottom:1px solid var(--border); }
+  dl.kv { display:grid; grid-template-columns:max-content 1fr max-content 1fr; gap:4px 12px; margin:4px 0; font-size:12px; }
+  dl.kv dt { color:var(--muted); } dl.kv dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .pill { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); display:inline-block; margin-right:4px; }
   .pill.ok { color:var(--green); border-color:var(--green); } .pill.warn { color:var(--amber); border-color:var(--amber); } .pill.err { color:var(--red); border-color:var(--red); }
+  .toasts { position:fixed; right:18px; bottom:18px; display:flex; flex-direction:column; gap:8px; z-index:50; max-width:440px; }
+  .toast { background:#161B22; border:1px solid var(--border); border-left:4px solid var(--blue); border-radius:8px; padding:10px 12px; font-size:12px; box-shadow:0 8px 30px rgba(0,0,0,.4); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .toast.ok { border-left-color:var(--green); } .toast.warn { border-left-color:var(--amber); } .toast.err { border-left-color:var(--red); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:60; }
+  .modal .box { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px 20px; width:min(460px, 92vw); }
+  .modal h3 { margin:0 0 8px; font-size:15px; } .modal p { margin:0 0 14px; color:var(--muted); font-size:13px; white-space:pre-wrap; }
+  .modal .actions { display:flex; justify-content:flex-end; gap:8px; }
+  .overlay { position:fixed; inset:0; background:rgba(13,17,23,.96); display:flex; align-items:center; justify-content:center; z-index:70; text-align:center; }
+  .overlay h2 { margin:0 0 8px; color:var(--green); } .overlay p { color:var(--muted); }
   footer { color:var(--muted); font-size:11px; padding:0 20px 24px; }
-  .hidden { display:none; }
+  .hidden { display:none !important; }
 </style>
 </head>
 <body>
@@ -57,6 +87,9 @@
   <div id="engine" class="eng pass">NO DATA</div>
   <code id="prefix" class="hash">—</code>
   <span id="updated" class="muted"></span>
+  <span style="flex:1"></span>
+  <button id="maskBtn" class="btn" title="Anonymise session ids and paths for clean screenshots">Mask IDs</button>
+  <button id="powerBtn" class="btn danger" title="Stop the HUD server">Power Off</button>
 </header>
 <main>
   <section id="empty" class="banner hidden">
@@ -65,6 +98,16 @@
     <pre>hermes config set context.engine cache-aware-context
 hermes gateway restart</pre>
   </section>
+  <section class="control" id="control">
+    <div class="group"><span class="muted">context.engine</span>
+      <select id="engineSel"><option value="cache-aware-context">cache-aware-context (full)</option><option value="cache-aware-telemetry">cache-aware-telemetry (pass-through)</option><option value="compressor">compressor (built-in)</option></select>
+      <button id="engineApply" class="btn">Apply</button></div>
+    <div class="group"><span class="muted">memory.provider</span>
+      <select id="memorySel"><option value="cache-aware-memory">cache-aware-memory</option><option value="none">none (built-in)</option></select>
+      <button id="memoryApply" class="btn">Apply</button></div>
+    <div class="group"><button id="restartBtn" class="btn">Restart gateway</button></div>
+    <span id="controlStatus" class="muted">control: loading…</span>
+  </section>
   <section class="kpis">
     <div class="card"><div class="label">Cache hit</div><div class="value green" id="kHit">—</div><div class="sub" id="kHitSub">cached / prompt tokens</div></div>
     <div class="card"><div class="label">Tokens saved (cached)</div><div class="value green" id="kSaved">—</div><div class="sub" id="kSavedSub">across N API calls</div></div>
@@ -72,6 +115,10 @@ hermes gateway restart</pre>
     <div class="card"><div class="label">Pack latency p50 / p95</div><div class="value violet" id="kPack">—</div><div class="sub" id="kPackSub">select_context()</div></div>
     <div class="card"><div class="label">Dead-ends pruned</div><div class="value amber" id="kPruned">—</div><div class="sub" id="kPrunedSub">branches · tokens evicted</div></div>
     <div class="card"><div class="label">Loop guardrail alerts</div><div class="value amber" id="kGuard">—</div><div class="sub" id="kGuardSub">steering messages · loop warnings</div></div>
+  </section>
+  <section class="charts">
+    <div class="chart"><h4>Cache hit % per API call <span class="muted">(amber/red &lt; 50 %)</span></h4><div id="chartHit"></div><div class="legend"><span><i style="background:var(--green)"></i>hit %</span><span><i style="background:var(--red)"></i>cache miss (&lt; 50 %)</span><span id="chartHitSub" class="muted"></span></div></div>
+    <div class="chart"><h4>Latency vs pack overhead <span class="muted">(each series scaled to its own max)</span></h4><div id="chartLat"></div><div class="legend"><span><i style="background:var(--blue)"></i>API latency</span><span><i style="background:var(--violet)"></i>select_context pack ms</span><span id="chartLatSub" class="muted"></span></div></div>
   </section>
   <section class="zone">
     <h4>Zone A (immutable prefix) · Zone B (dynamic suffix) · free budget</h4>
@@ -92,37 +139,128 @@ hermes gateway restart</pre>
       <button data-tab="mem">Hybrid Memory</button>
     </div>
     <div class="tables">
-      <table id="tApi"><thead><tr><th>#</th><th>time</th><th>session</th><th class="num">prompt</th><th class="num">cached</th><th class="num">uncached</th><th class="num">completion</th><th class="num">hit %</th><th class="num">latency</th></tr></thead><tbody></tbody></table>
+      <table id="tApi"><thead><tr><th>#</th><th>time</th><th>session</th><th class="num">prompt</th><th class="num">cached</th><th class="num">uncached</th><th class="num">completion</th><th class="num">hit %</th><th class="num">latency</th><th></th></tr></thead><tbody></tbody></table>
       <table id="tPack" class="hidden"><thead><tr><th>time</th><th>session</th><th>prefix</th><th>status</th><th class="num">prefix tok</th><th class="num">suffix tok</th><th class="num">budget</th><th class="num">blocks sel/drop</th><th class="num">dead-ends</th><th class="num">tok pruned</th><th>guardrail</th><th class="num">pack ms</th></tr></thead><tbody></tbody></table>
       <table id="tMem" class="hidden"><thead><tr><th>time</th><th>session</th><th>query</th><th>mode</th><th class="num">hits</th><th class="num">top score</th><th class="num">latency</th><th>top sources</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 </main>
-<footer>bound to 127.0.0.1 · SQLite opened read-only · live via Server-Sent Events (push only on DB change, heartbeat every 15 s)</footer>
+<footer>bound to 127.0.0.1 · SQLite opened read-only · live via Server-Sent Events (push only on DB change, heartbeat every 15 s) · POST actions need the per-process token + loopback Host/Origin</footer>
+<div id="toasts" class="toasts"></div>
+<div id="modal" class="modal hidden"><div class="box"><h3 id="modalTitle"></h3><p id="modalText"></p><div class="actions"><button id="modalCancel" class="btn">Cancel</button><button id="modalOk" class="btn danger">Confirm</button></div></div></div>
+<div id="stopped" class="overlay hidden"><div><h2>HUD Stopped — safe to close this tab</h2><p>Restart it with the Desktop shortcut or <code>cache-aware-context dashboard</code>.</p></div></div>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+  const TOKEN = (document.querySelector('meta[name="hud-token"]') || {}).content || '';
   const nf = new Intl.NumberFormat('en-US');
   const fmtInt = (v) => (v === null || v === undefined) ? '—' : nf.format(Math.round(v));
-  const fmtMs = (v) => (v === null || v === undefined) ? '—' : (v >= 100 ? Math.round(v) + ' ms' : v.toFixed(2) + ' ms');
+  const fmtMs = (v) => (v === null || v === undefined) ? '—' : (v >= 100 ? Math.round(v) + ' ms' : Number(v).toFixed(2) + ' ms');
   const fmtTime = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString() : '—';
   const short = (s, n = 14) => (s || '').length > n ? s.slice(0, n) + '…' : (s || '—');
   let latest = null;
   let tab = 'api';
+  let masked = false;
+  try { masked = localStorage.getItem('cac-hud-mask') === '1'; } catch (_) {}
+  const maskMap = new Map();
+  const maskLabel = (raw, prefix) => { if (!raw) return '—'; if (!masked) return String(raw); if (!maskMap.has(raw)) maskMap.set(raw, prefix + String(maskMap.size + 1).padStart(2, '0')); return maskMap.get(raw); };
+  const sess = (id) => maskLabel(id, 'session_');
+  const pathLabel = (p) => maskLabel(p, 'src/');
+  const matches = (sessionId) => !$('session').value || sessionId === $('session').value;
 
+  // -- small UI helpers ----------------------------------------------------------------------------
+  function toast(message, kind, ms) {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (kind || '');
+    el.textContent = message;
+    $('toasts').appendChild(el);
+    setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, ms || 6000);
+  }
+  function confirmDialog(title, text) {
+    return new Promise((resolve) => {
+      $('modalTitle').textContent = title; $('modalText').textContent = text;
+      $('modal').classList.remove('hidden');
+      const done = (ok) => { $('modal').classList.add('hidden'); $('modalOk').onclick = null; $('modalCancel').onclick = null; resolve(ok); };
+      $('modalOk').onclick = () => done(true); $('modalCancel').onclick = () => done(false);
+    });
+  }
+  async function post(path, body) {
+    const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HUD-Token': TOKEN }, body: JSON.stringify(body || {}) });
+    let data = {}; try { data = await response.json(); } catch (_) {}
+    if (!response.ok) throw new Error((data && (data.error || data.stderr)) || ('HTTP ' + response.status));
+    return data;
+  }
+  function showStopped() { $('stopped').classList.remove('hidden'); setConn(false, 'stopped'); }
+  function setConn(ok, text) { $('conn').className = 'dot ' + (ok ? 'ok' : 'bad'); $('connText').textContent = text; }
   function clear(tbl) { const tb = tbl.querySelector('tbody'); while (tb.firstChild) tb.removeChild(tb.firstChild); return tb; }
-  function row(tb, cells) {
+  function row(tb, cells, attrs) {
     const tr = document.createElement('tr');
     for (const c of cells) {
       const td = document.createElement('td');
-      if (c && typeof c === 'object') { if (c.cls) td.className = c.cls; td.textContent = c.text; }
+      if (c && typeof c === 'object') {
+        if (c.cls) td.className = c.cls;
+        if (c.elements) { for (const p of c.elements) { const span = document.createElement('span'); span.className = p.cls || 'pill'; span.textContent = p.text; td.appendChild(span); } }
+        else td.textContent = c.text;
+      }
       else { td.textContent = c === null || c === undefined ? '—' : String(c); }
       tr.appendChild(td);
     }
+    if (attrs) { tr.className = attrs.cls || ''; if (attrs.data) for (const k in attrs.data) tr.dataset[k] = attrs.data[k]; }
     tb.appendChild(tr);
+    return tr;
   }
-  const pill = (text, kind) => ({ text, cls: kind || '' });
-  const matches = (sessionId) => !$('session').value || sessionId === $('session').value;
+  const pill = (text, kind) => ({ text, cls: kind ? 'pill ' + kind : 'pill' });
+  const num = (text) => ({ text, cls: 'num' });
+
+  // -- SVG charts (built with createElementNS; every dynamic string goes through textContent) --------
+  const NS = 'http://www.w3.org/2000/svg';
+  const svgEl = (name, attrs) => { const e = document.createElementNS(NS, name); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  function chart(container, series, opts) {
+    while (container.firstChild) container.removeChild(container.firstChild);
+    const points = series.flatMap(s => s.values).filter(v => v !== null && v !== undefined && !isNaN(v));
+    if (points.length < 2) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'not enough data yet'; container.appendChild(e); return; }
+    const W = 600, H = 130, L = 8, R = 8, T = 8, B = 8;
+    const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, preserveAspectRatio: 'none', role: 'img' });
+    svg.appendChild(svgEl('rect', { x: 0, y: 0, width: W, height: H, fill: '#0D1117', rx: 6 }));
+    for (const g of [0.25, 0.5, 0.75]) svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: T + (H - T - B) * g, y2: T + (H - T - B) * g, stroke: '#21262D', 'stroke-width': 1 }));
+    for (const s of series) {
+      const vals = s.values; const max = Math.max(...vals.filter(v => v !== null && !isNaN(v)), 1e-9);
+      const xy = vals.map((v, i) => v === null || v === undefined || isNaN(v) ? null : [L + (vals.length > 1 ? i / (vals.length - 1) : 0.5) * (W - L - R), T + (1 - v / max) * (H - T - B)]);
+      const segs = []; let cur = [];
+      for (const p of xy) { if (p) cur.push(p); else { if (cur.length) segs.push(cur); cur = []; } } if (cur.length) segs.push(cur);
+      if (s.area && segs.length) {
+        const seg = segs[0]; const d = 'M' + seg.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' L' + seg[seg.length - 1][0].toFixed(1) + ',' + (H - B) + ' L' + seg[0][0].toFixed(1) + ',' + (H - B) + ' Z';
+        svg.appendChild(svgEl('path', { d, fill: s.color, 'fill-opacity': 0.12 }));
+      }
+      for (const seg of segs) svg.appendChild(svgEl('polyline', { points: seg.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 1.8, 'stroke-linejoin': 'round' }));
+      if (s.anomaly) xy.forEach((p, i) => { if (p && s.anomaly(i, vals[i])) svg.appendChild(svgEl('circle', { cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: 3.2, fill: s.anomalyColor || '#EF4444' })); });
+    }
+    container.appendChild(svg);
+  }
+  function renderCharts(snap) {
+    const calls = [...(snap.telemetry.api_calls || [])].reverse();
+    const hit = calls.map(c => c.prompt_tokens ? 100 * (c.cached_tokens || 0) / c.prompt_tokens : null);
+    chart($('chartHit'), [{ values: hit, color: '#10B981', area: true, anomaly: (i, v) => v !== null && v < 50, anomalyColor: '#EF4444' }]);
+    $('chartHitSub').textContent = calls.length ? 'last ' + calls.length + ' calls · ' + (snap.kpis.cache_misses || 0) + ' cache misses' : '';
+    const lat = calls.map(c => c.latency_ms);
+    const packs = [...(snap.telemetry.pack_events || [])].reverse();
+    chart($('chartLat'), [{ values: lat, color: '#38BDF8' }, { values: packs.map(p => p.pack_ms), color: '#8B5CF6' }]);
+    $('chartLatSub').textContent = calls.length ? 'api p50 ' + fmtMs(snap.summary.p50_latency_ms) + ' · pack p50 ' + fmtMs(snap.kpis.pack_p50_ms) : '';
+  }
+
+  // -- detail rows (expandable inspector) -------------------------------------------------------------
+  const expanded = new Set();
+  function detailRow(tb, key, build, colspan) {
+    if (expanded.has(key)) {
+      const tr = document.createElement('tr'); tr.className = 'detail'; tr.dataset.key = key;
+      const td = document.createElement('td'); td.colSpan = colspan; build(td); tr.appendChild(td); tb.appendChild(tr);
+    }
+  }
+  function kv(dl, dt, dd) { const t = document.createElement('dt'); t.textContent = dt; const d = document.createElement('dd'); d.textContent = dd; dl.appendChild(t); dl.appendChild(d); }
+  function makeClickable(tr, key) {
+    tr.classList.add('clickable'); if (expanded.has(key)) tr.classList.add('expanded');
+    tr.addEventListener('click', () => { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); if (latest) render(latest); });
+  }
 
   function render(snap) {
     latest = snap;
@@ -130,7 +268,7 @@ hermes gateway restart</pre>
     $('updated').textContent = 'updated ' + (snap.generated_at || '').replace('T', ' ');
     $('empty').classList.toggle('hidden', !k.empty_state);
     $('kHit').textContent = (k.cache_hit_pct || 0).toFixed(1) + ' %';
-    $('kHitSub').textContent = fmtInt(k.cached_tokens) + ' cached / ' + fmtInt(k.prompt_tokens) + ' prompt tokens';
+    $('kHitSub').textContent = fmtInt(k.cached_tokens) + ' cached / ' + fmtInt(k.prompt_tokens) + ' prompt tokens' + (k.cache_misses ? ' · ' + k.cache_misses + ' misses' : '');
     $('kSaved').textContent = fmtInt(k.tokens_saved);
     $('kSavedSub').textContent = 'across ' + fmtInt(k.api_calls) + ' API calls';
     $('kCost').textContent = (k.cost_saving_pct || 0).toFixed(1) + ' %';
@@ -142,6 +280,7 @@ hermes gateway restart</pre>
     $('kPrunedSub').textContent = fmtInt(k.dead_ends_pruned) + ' dead-end branches collapsed into lessons';
     $('kGuard').textContent = fmtInt(k.guardrail_alerts);
     $('kGuardSub').textContent = 'steering messages · ' + fmtInt(k.loop_warnings) + ' loop warnings recorded';
+    renderCharts(snap);
 
     const a = k.active || {};
     const eng = $('engine');
@@ -162,29 +301,115 @@ hermes gateway restart</pre>
     const ids = [...new Set((snap.telemetry.sessions || []).map(s => s.session_id).filter(Boolean))];
     while (sel.firstChild) sel.removeChild(sel.firstChild);
     const all = document.createElement('option'); all.value = ''; all.textContent = 'All sessions'; sel.appendChild(all);
-    for (const id of ids) { const o = document.createElement('option'); o.value = id; o.textContent = short(id, 24); sel.appendChild(o); }
+    for (const id of ids) { const o = document.createElement('option'); o.value = id; o.textContent = sess(id); sel.appendChild(o); }
     sel.value = ids.includes(current) ? current : '';
 
     const t = snap.telemetry || {};
     const api = clear($('tApi'));
-    (t.api_calls || []).filter(e => matches(e.session_id)).forEach((e, i) => row(api, [i + 1, fmtTime(e.ts), short(e.session_id), { text: fmtInt(e.prompt_tokens), cls: 'num' }, { text: fmtInt(e.cached_tokens), cls: 'num' }, { text: fmtInt(e.input_tokens), cls: 'num' }, { text: fmtInt(e.completion_tokens), cls: 'num' }, { text: e.prompt_tokens ? (100 * e.cached_tokens / e.prompt_tokens).toFixed(1) + '%' : '—', cls: 'num' }, { text: fmtMs(e.latency_ms), cls: 'num' }]));
+    (t.api_calls || []).filter(e => matches(e.session_id)).forEach((e, i) => {
+      const hitPct = e.prompt_tokens ? 100 * e.cached_tokens / e.prompt_tokens : null;
+      const flags = [];
+      if (hitPct !== null && hitPct < 50) flags.push(pill('CACHE MISS', 'err'));
+      row(api, [i + 1, fmtTime(e.ts), sess(e.session_id), num(fmtInt(e.prompt_tokens)), num(fmtInt(e.cached_tokens)), num(fmtInt(e.input_tokens)), num(fmtInt(e.completion_tokens)),
+                { text: hitPct === null ? '—' : hitPct.toFixed(1) + '%', cls: 'num ' + (hitPct < 50 ? 'red' : 'green') }, num(fmtMs(e.latency_ms)), { elements: flags }]);
+    });
     const pk = clear($('tPack'));
-    (t.pack_events || []).filter(e => matches(e.session_id)).forEach(e => row(pk, [fmtTime(e.ts), short(e.session_id), e.prefix_hash || '—', e.fallback_passthrough ? pill('PASS-THROUGH', '') : e.repacked ? pill('REPACKED', 'warn') : pill('LOCKED PREFIX', 'ok'), { text: fmtInt(e.prefix_tokens), cls: 'num' }, { text: fmtInt(e.suffix_tokens), cls: 'num' }, { text: fmtInt(e.budget_tokens), cls: 'num' }, { text: fmtInt(e.selected_blocks) + ' / ' + fmtInt(e.dropped_blocks), cls: 'num' }, { text: fmtInt(e.dead_ends_pruned), cls: 'num' }, { text: fmtInt(e.tokens_pruned), cls: 'num' }, e.guardrail_triggered ? pill('STEERED', 'warn') : '—', { text: fmtMs(e.pack_ms), cls: 'num' }]));
+    (t.pack_events || []).filter(e => matches(e.session_id)).forEach(e => {
+      const key = 'pack:' + e.id;
+      const flags = [];
+      if (e.repacked) flags.push(pill('REPACKED', 'warn'));
+      if (e.dead_ends_pruned > 0) flags.push(pill('DEAD-END PRUNED', 'warn'));
+      if (e.guardrail_triggered) flags.push(pill('GUARDRAIL', 'warn'));
+      if (e.fallback_passthrough) flags.push(pill('PASS-THROUGH'));
+      if (e.prefix_stable === 0) flags.push(pill('PREFIX CHANGED', 'err'));
+      const tr = row(pk, [fmtTime(e.ts), sess(e.session_id), e.prefix_hash || '—', { elements: [pill(e.repacked ? 'REPACKED' : 'LOCKED PREFIX', e.repacked ? 'warn' : 'ok')] },
+        num(fmtInt(e.prefix_tokens)), num(fmtInt(e.suffix_tokens)), num(fmtInt(e.budget_tokens)), num(fmtInt(e.selected_blocks) + ' / ' + fmtInt(e.dropped_blocks)),
+        num(fmtInt(e.dead_ends_pruned)), num(fmtInt(e.tokens_pruned)), { elements: flags.filter(f => !['REPACKED', 'LOCKED PREFIX'].includes(f.text)) }, num(fmtMs(e.pack_ms))]);
+      makeClickable(tr, key);
+      detailRow(pk, key, td => {
+        const dl = document.createElement('dl'); dl.className = 'kv';
+        kv(dl, 'session', sess(e.session_id)); kv(dl, 'prefix hash', e.prefix_hash || '—');
+        kv(dl, 'prefix stable', e.prefix_stable ? 'yes' : 'no'); kv(dl, 'repacked', e.repacked ? 'yes' : 'no');
+        kv(dl, 'prefix tokens', fmtInt(e.prefix_tokens)); kv(dl, 'suffix tokens', fmtInt(e.suffix_tokens));
+        kv(dl, 'budget tokens', fmtInt(e.budget_tokens)); kv(dl, 'free', fmtInt(Math.max(0, e.budget_tokens - e.prefix_tokens - e.suffix_tokens)));
+        kv(dl, 'selected blocks', fmtInt(e.selected_blocks)); kv(dl, 'dropped blocks (stubbed)', fmtInt(e.dropped_blocks));
+        kv(dl, 'dead-ends pruned', fmtInt(e.dead_ends_pruned)); kv(dl, 'tokens pruned', fmtInt(e.tokens_pruned));
+        kv(dl, 'guardrail', e.guardrail_triggered ? 'steering message injected' : '—'); kv(dl, 'fallback pass-through', e.fallback_passthrough ? 'yes (error or malformed request)' : 'no');
+        kv(dl, 'pack ms', fmtMs(e.pack_ms)); kv(dl, 'time', new Date(e.ts * 1000).toLocaleString());
+        td.appendChild(dl);
+      }, 12);
+    });
     const mm = clear($('tMem'));
     (t.retrieval_events || []).filter(e => matches(e.session_id)).forEach(e => {
-      let src = '—';
-      try { src = JSON.parse(e.top_sources_json || '[]').map(s => s.source + ' ' + Number(s.score).toFixed(3)).join(', ') || '—'; } catch (_) {}
-      row(mm, [fmtTime(e.ts), short(e.session_id), e.query_preview || '—', e.mode, { text: fmtInt(e.hits_count), cls: 'num' }, { text: e.top_score === null || e.top_score === undefined ? '—' : Number(e.top_score).toFixed(4), cls: 'num' }, { text: fmtMs(e.latency_ms), cls: 'num' }, src]);
+      let sources = [];
+      try { sources = JSON.parse(e.top_sources_json || '[]'); } catch (_) {}
+      const key = 'mem:' + e.id;
+      const tr = row(mm, [fmtTime(e.ts), sess(e.session_id), e.query_preview || '—', e.mode, num(fmtInt(e.hits_count)),
+        { text: e.top_score === null || e.top_score === undefined ? '—' : Number(e.top_score).toFixed(4), cls: 'num' }, num(fmtMs(e.latency_ms)),
+        sources.length ? sources.map(s => pathLabel(s.source) + ' ' + Number(s.score).toFixed(3)).join(', ') : '—']);
+      makeClickable(tr, key);
+      detailRow(mm, key, td => {
+        const dl = document.createElement('dl'); dl.className = 'kv';
+        kv(dl, 'session', sess(e.session_id)); kv(dl, 'mode', e.mode);
+        kv(dl, 'query', e.query_preview || '—'); kv(dl, 'hits', fmtInt(e.hits_count));
+        kv(dl, 'top score', e.top_score === null ? '—' : Number(e.top_score).toFixed(6)); kv(dl, 'latency', fmtMs(e.latency_ms));
+        kv(dl, 'sources', sources.map(s => pathLabel(s.source)).join(', ') || '—'); kv(dl, 'scores', sources.map(s => Number(s.score).toFixed(4)).join(', ') || '—');
+        td.appendChild(dl);
+      }, 8);
     });
   }
 
-  function setConn(ok, text) { $('conn').className = 'dot ' + (ok ? 'ok' : 'bad'); $('connText').textContent = text; }
+  // -- control center ---------------------------------------------------------------------------------
+  async function loadControl() {
+    try {
+      const r = await fetch('/api/control/status'); const s = await r.json();
+      $('engineSel').value = s.context_engine || 'compressor';
+      $('memorySel').value = s.memory_provider || 'none';
+      $('controlStatus').textContent = 'config: ' + (s.context_engine || 'compressor') + ' · memory ' + (s.memory_provider || 'built-in') +
+        (s.hermes_cli ? '' : ' · hermes CLI not on PATH (controls disabled)') + ' · memory index ' + (s.memory.exists ? fmtInt(s.memory.chunks) + ' chunks' : 'not built');
+      const disabled = !s.hermes_cli;
+      $('engineApply').disabled = disabled; $('memoryApply').disabled = disabled; $('restartBtn').disabled = disabled;
+    } catch (err) { $('controlStatus').textContent = 'control: unavailable'; }
+  }
+  $('engineApply').addEventListener('click', async () => {
+    const value = $('engineSel').value;
+    if (!(await confirmDialog('Switch context.engine?', 'hermes config set context.engine ' + value + '\n\nApplies only after a gateway restart and a NEW chat (engines are chosen per agent build).'))) return;
+    try { const r = await post('/api/control/mode', { target: 'context.engine', value }); toast(r.ok ? 'Engine set to ' + value + '. Restart the gateway and start a NEW chat to activate it.' + (r.stdout ? '\n' + r.stdout : '') : 'Failed: ' + (r.stderr || r.error || ('exit ' + r.returncode)), r.ok ? 'ok' : 'err', 9000); }
+    catch (err) { toast('Mode switch failed: ' + err.message, 'err'); }
+    loadControl();
+  });
+  $('memoryApply').addEventListener('click', async () => {
+    const value = $('memorySel').value;
+    if (!(await confirmDialog('Switch memory.provider?', 'hermes config set memory.provider ' + value + '\n\nApplies only after a gateway restart and a NEW chat.'))) return;
+    try { const r = await post('/api/control/mode', { target: 'memory.provider', value }); toast(r.ok ? 'Memory provider set to ' + value + '. Restart the gateway and start a NEW chat to activate it.' + (r.stdout ? '\n' + r.stdout : '') : 'Failed: ' + (r.stderr || r.error || ('exit ' + r.returncode)), r.ok ? 'ok' : 'err', 9000); }
+    catch (err) { toast('Mode switch failed: ' + err.message, 'err'); }
+    loadControl();
+  });
+  $('restartBtn').addEventListener('click', async () => {
+    if (!(await confirmDialog('Restart the Hermes gateway?', 'Running chats are interrupted. Open a NEW chat afterwards so agents are rebuilt with the configured engine.'))) return;
+    try { const r = await post('/api/control/restart-gateway'); toast((r.ok ? 'Gateway restart requested.' : 'Gateway restart failed (exit ' + r.returncode + ').') + (r.stdout ? '\n' + r.stdout : '') + (r.stderr ? '\n' + r.stderr : ''), r.ok ? 'ok' : 'err', 12000); }
+    catch (err) { toast('Gateway restart failed: ' + err.message, 'err', 12000); }
+  });
+  $('powerBtn').addEventListener('click', async () => {
+    if (!(await confirmDialog('Power off the HUD?', 'Stops the local HUD server. Restart it later with the Desktop shortcut or `cache-aware-context dashboard`. Hermes itself is not affected.'))) return;
+    try { await post('/api/shutdown'); } catch (_) {}
+    showStopped();
+  });
+  $('maskBtn').addEventListener('click', () => {
+    masked = !masked; maskMap.clear();
+    try { localStorage.setItem('cac-hud-mask', masked ? '1' : '0'); } catch (_) {}
+    $('maskBtn').classList.toggle('active', masked); $('maskBtn').textContent = masked ? 'Mask IDs: on' : 'Mask IDs';
+    if (latest) render(latest);
+  });
+  $('maskBtn').classList.toggle('active', masked); $('maskBtn').textContent = masked ? 'Mask IDs: on' : 'Mask IDs';
 
+  // -- live connection -------------------------------------------------------------------------------
   function connect() {
     let es;
     try { es = new EventSource('/api/stream'); } catch (_) { setConn(false, 'SSE unavailable — polling'); poll(); return; }
     es.addEventListener('snapshot', (ev) => { setConn(true, 'live'); try { render(JSON.parse(ev.data)); } catch (err) { console.error('render failed', err); } });
-    es.onerror = () => { setConn(false, 'reconnecting…'); es.close(); setTimeout(connect, 3000); };
+    es.addEventListener('shutdown', () => showStopped());
+    es.onerror = () => { if ($('stopped').classList.contains('hidden')) { setConn(false, 'reconnecting…'); es.close(); setTimeout(connect, 3000); } };
   }
   function poll() { fetch('/api/snapshot').then(r => r.json()).then(render).catch(() => {}); setTimeout(poll, 2000); }
 
@@ -193,10 +418,10 @@ hermes gateway restart</pre>
       tab = b.dataset.tab;
       for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('active', x === b);
       $('tApi').classList.toggle('hidden', tab !== 'api'); $('tPack').classList.toggle('hidden', tab !== 'pack'); $('tMem').classList.toggle('hidden', tab !== 'mem');
-      if (latest) render(latest);
     });
   }
   $('session').addEventListener('change', () => { if (latest) render(latest); });
+  loadControl();
   connect();
 })();
 </script>

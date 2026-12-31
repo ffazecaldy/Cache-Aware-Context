@@ -1,10 +1,11 @@
-"""Command line: ``cache-aware-context <report|index|search|dashboard|watch|deploy|path>`` (also ``python -m cache_aware_context``).
+"""Command line: ``cache-aware-context <report|index|search|dashboard|watch|install-shortcut|deploy|path>`` (also ``python -m cache_aware_context``).
 
     report     terminal table of recorded sessions + aggregate summary (``--json`` for machines)
     index      chunk + index a file or directory tree into the hybrid memory (BM25 + int8 vectors)
     search     hybrid query (``--mode bm25|vector|hybrid``, ``--json``)
     dashboard  live local web HUD on 127.0.0.1 (read-only DBs, Server-Sent Events; ``--open`` launches the browser)
     watch      compact terminal summary refreshed in place (``--once`` for a single frame)
+    install-shortcut  Windows: Desktop shortcut that starts the HUD with no console window
     deploy     install the plugins into $HERMES_HOME/plugins and print how to enable them
     path       print the telemetry DB location
 """
@@ -72,6 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--memory-db", help="memory DB path")
     p_watch.add_argument("--interval", type=float, default=1.5, help="refresh interval in seconds (default 1.5)")
     p_watch.add_argument("--once", action="store_true", help="print one frame and exit")
+
+    p_shortcut = sub.add_parser("install-shortcut", help="Windows: create a Desktop shortcut that opens the HUD with no console window")
+    p_shortcut.add_argument("--port", type=int, default=8765, help="HUD port the shortcut opens (default 8765)")
+    p_shortcut.add_argument("--desktop", help="shortcut folder (default: the Windows Desktop folder)")
 
     p_path = sub.add_parser("path", help="print the telemetry DB path")
     p_path.add_argument("--db", help="telemetry DB path (default: the platform default)")
@@ -245,8 +250,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path,
-                "dashboard": cmd_dashboard, "watch": cmd_watch}
+                "dashboard": cmd_dashboard, "watch": cmd_watch, "install-shortcut": cmd_install_shortcut}
     return int(handlers[args.command](args) or 0)
+
+
+def cmd_install_shortcut(args: argparse.Namespace) -> int:
+    """Create the Desktop shortcut (Windows only); prints the .lnk path or a clean error."""
+    from .launcher import ShortcutError, install_shortcut
+    try:
+        lnk = install_shortcut(port=args.port, desktop=args.desktop)
+    except ShortcutError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Desktop shortcut ready: {lnk}")
+    print(f"  double-click it to open the HUD on http://127.0.0.1:{args.port} (no console window; reuses a running instance)")
+    return 0
 
 
 def cmd_dashboard(args: argparse.Namespace) -> int:

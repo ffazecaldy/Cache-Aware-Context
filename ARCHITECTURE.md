@@ -173,16 +173,28 @@ separate, optional component for Phase 4 if the steering message proves insuffic
 - Engineering README, `hermes plugins validate` clean, plugin-catalog compliance
   (`plugin-catalog/README.md` admission policy).
 
-## Observability (`dashboard/`, Step 1-2 of the HUD mission)
+## Observability and control center (`dashboard/`, `launcher.py`)
 
 - `pack_events` — one lightweight row per `select_context()` call (even untouched / fallback): prefix hash (12 chars),
   prefix_stable, repacked, prefix/suffix/budget tokens, blocks selected/dropped, dead-ends pruned, tokens pruned,
   guardrail triggered, pack_ms, fallback_passthrough. `retrieval_events` — one row per memory prefetch / search
   (query preview, mode, hits, top score, latency, top sources). Both fail-safe: a telemetry error never reaches a Hermes turn.
-- `cache-aware-context dashboard` — stdlib `ThreadingHTTPServer` on **127.0.0.1 only** (refuses other hosts), SQLite opened
-  `mode=ro` + `query_only`, `GET /api/snapshot` (sessions, KPIs, recent events, memory index int8 vs float32 MB) and
-  `GET /api/stream` (SSE: pushes only when `PRAGMA data_version` / row counts change, heartbeat every 15 s). Single-file dark UI
-  (`static/index.html`), every dynamic string via `textContent`. `cache-aware-context watch` = the same summary in the terminal.
+- `cache-aware-context dashboard` — stdlib `ThreadingHTTPServer` on **127.0.0.1 only** (the constructor refuses other hosts; on
+  Windows `SO_REUSEADDR` stays off so a second instance can never bind the same port), SQLite opened `mode=ro` + `query_only`,
+  `GET /api/snapshot` (sessions, KPIs, recent events, memory index int8 vs float32 MB) and `GET /api/stream` (SSE: pushes only
+  when `PRAGMA data_version` / row counts change, heartbeat every 15 s, `event: shutdown` on stop). Single-file dark UI
+  (`static/index.html`): inline SVG charts, anomaly badges, expandable per-event inspector, Mask IDs toggle; every dynamic
+  string goes through `textContent`. `cache-aware-context watch` = the same summary in the terminal.
+- **Security model**: per-process CSRF token (`secrets.token_urlsafe(24)`) injected into the served HTML and required in
+  `X-HUD-Token` on every `POST`; `Host` must be loopback and an `Origin`, when present, must be a loopback origin — otherwise
+  `403`. State changes (`POST /api/control/mode`, `/api/control/restart-gateway`) run the resolved `hermes` executable with
+  `shell=False` and a timeout, only for allowlisted values (`context.engine` ∈ {cache-aware-context, cache-aware-telemetry,
+  compressor}, `memory.provider` ∈ {cache-aware-memory, none}); `config.yaml` is only ever *read* (tiny line parser for the
+  two keys shown). `POST /api/shutdown` stops SSE loops and the accept loop, then releases the port. Single instance: before
+  binding, `GET /api/health` is probed — our HUD → open the browser and exit 0; a foreign process → error, exit 1. Launched
+  without a console (`pythonw.exe`), startup errors go to `%LOCALAPPDATA%\cache-aware-context\hud.log`.
+- `cache-aware-context install-shortcut` (`launcher.py`) — Windows Desktop shortcut via PowerShell `WScript.Shell` COM; every
+  path travels through environment variables, nothing machine-specific in source. `.lnk` files are git-ignored.
 
 ## Operational constraints
 

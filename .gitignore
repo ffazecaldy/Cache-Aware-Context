@@ -20,6 +20,11 @@ htmlcov/
 .env.*
 *.log
 
+# Local launchers / builds (machine-specific, never in a public repo)
+*.lnk
+*.exe
+dist/
+
 # OS / cloud-sync junk
 .DS_Store
 Thumbs.db

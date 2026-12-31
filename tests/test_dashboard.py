@@ -15,6 +15,7 @@ import pytest
 from cache_aware_context.cli import main as cli_main
 from cache_aware_context.cli import render_watch_frame
 from cache_aware_context.dashboard import DashboardServer, build_snapshot, change_key, open_readonly, serve
+from cache_aware_context.dashboard import server as srv
 from cache_aware_context.plugin.cache_aware_engine import CacheAwareContextEngine, _message_cost
 from cache_aware_context.plugin.memory_provider import CacheAwareMemoryProvider
 from cache_aware_context.retrieval.embedder import HashedNgramEmbedder
@@ -223,16 +224,23 @@ def test_open_readonly_is_strictly_read_only(tmp_path):
 
 
 @contextmanager
-def _live(db, mem):
-    server = serve(0, telemetry_db=db, memory_db=mem)
+def _live(db, mem, *, runner=None, hermes=None, config_path=None):
+    """Serve the HUD on an ephemeral loopback port. ``runner``/``hermes`` fake the Hermes CLI for control tests."""
+    server = serve(0, telemetry_db=db, memory_db=mem, config_path=config_path)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with pytest.MonkeyPatch.context() as mp:
+        if hermes is not None:
+            mp.setattr(srv, "resolve_hermes_cli", lambda: hermes)
+        if runner is not None:
+            mp.setattr(srv, "run_hermes", lambda args, *, timeout: runner(args, timeout=timeout))
+        try:
+            yield server
+        finally:
+            server.shutting_down = True
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 def _get(url, timeout=5.0):
@@ -265,7 +273,7 @@ def test_http_index_snapshot_health_and_404(tmp_path):
         assert b"hermes config set context.engine cache-aware-context" in body and b"hermes gateway restart" in body
         assert b"innerHTML" not in body  # every dynamic string goes through textContent
         status, _, body = _get(server.url + "healthz")
-        assert status == 200 and json.loads(body) == {"ok": True}
+        assert status == 200 and json.loads(body) == {"ok": True, "app": "cache-aware-context-hud"}
         with pytest.raises(urllib.error.HTTPError) as info:
             _get(server.url + "nope")
         assert info.value.code == 404

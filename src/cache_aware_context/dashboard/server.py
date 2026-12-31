@@ -1,15 +1,21 @@
-"""Zero-dependency live observability HUD (``cache-aware-context dashboard``).
+"""Zero-dependency live observability HUD and local control center (``cache-aware-context dashboard``).
 
 Standard library only: ``ThreadingHTTPServer`` bound strictly to loopback, SQLite opened **read-only**
-(``file:…?mode=ro`` + ``query_only``), JSON snapshots and Server-Sent Events.
+(``file:…?mode=ro`` + ``query_only``), JSON snapshots, Server-Sent Events, and a small authenticated
+control surface.
 
-- ``GET /``             the single-file dark HUD (``static/index.html``)
-- ``GET /api/snapshot`` JSON: sessions, aggregate KPIs, recent api_calls / pack_events / loop_warnings /
-                        retrieval_events / guardrail rows, memory index stats
-- ``GET /api/stream``   ``text/event-stream``: a snapshot every time ``PRAGMA data_version`` or the row
-                        counts of either DB change (checked each second), heartbeat every 15 s
+Security model
+- Bind: ``127.0.0.1`` only (the constructor refuses any other host).
+- CSRF: a random per-process token (``secrets.token_urlsafe(24)``) injected into the served HTML; every
+  ``POST`` must carry it in ``X-HUD-Token``.
+- Loopback checks: the ``Host`` header must be a loopback name; an ``Origin`` header, when present, must be a
+  loopback origin. Anything else is ``403 Forbidden``.
+- Every state-changing call goes through the resolved ``hermes`` executable with ``shell=False`` and a timeout,
+  and the engine / provider values are checked against strict allowlists before anything is executed.
+- Reads of ``config.yaml`` are read-only and best-effort (a tiny line parser for the two keys we show).
 
-Either DB may be missing (fresh install): the snapshot says so and the UI shows the activation banner.
+Endpoints: ``GET /`` · ``GET /api/snapshot`` · ``GET /api/stream`` (SSE) · ``GET /api/health`` ·
+``GET /api/control/status`` · ``POST /api/shutdown`` · ``POST /api/control/mode`` · ``POST /api/control/restart-gateway``.
 """
 
 from __future__ import annotations
@@ -17,14 +23,23 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
+import re
+import secrets
+import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import webbrowser
+from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from ..paths import default_db_path
 from ..retrieval.hybrid import default_memory_db_path
@@ -35,6 +50,17 @@ CACHE_READ_PRICE_RATIO = 5.4     # GLM cache-read ~ 1/5.4 of the uncached input 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORT = 8765
 EVENT_TABLES = ("pack_events", "retrieval_events", "loop_warnings", "guardrail_interventions", "api_calls")
+APP_ID = "cache-aware-context-hud"
+TOKEN_PLACEHOLDER = "{{HUD_TOKEN}}"
+ALLOWED_ENGINES = ("cache-aware-context", "cache-aware-telemetry", "compressor")
+ALLOWED_MEMORY_PROVIDERS = ("cache-aware-memory", "none")
+CONTROL_TARGETS = {"context.engine": ALLOWED_ENGINES, "memory.provider": ALLOWED_MEMORY_PROVIDERS}
+HERMES_TIMEOUT_S = 15.0
+RESTART_TIMEOUT_S = 20.0
+
+
+class HermesCliUnavailable(RuntimeError):
+    """The ``hermes`` executable is not on PATH."""
 
 
 # -- read-only SQLite access -----------------------------------------------------------------------
@@ -180,11 +206,13 @@ def build_kpis(telemetry: dict[str, Any], memory: dict[str, Any]) -> dict[str, A
                   "suffix_tokens": latest.get("suffix_tokens") or 0, "budget_tokens": latest.get("budget_tokens") or 0,
                   "selected_blocks": latest.get("selected_blocks") or 0, "dropped_blocks": latest.get("dropped_blocks") or 0,
                   "session_id": latest.get("session_id"), "ts": latest.get("ts"), "pack_ms": latest.get("pack_ms"), "repacked": bool(latest.get("repacked"))}
+    cache_misses = sum(1 for c in calls if c.get("prompt_tokens") and 100.0 * int(c.get("cached_tokens") or 0) / int(c["prompt_tokens"]) < 50.0)
     return {
         "api_calls": len(calls),
         "prompt_tokens": prompt, "cached_tokens": cached, "uncached_tokens": uncached,
         "cache_hit_pct": round(100.0 * cached / prompt, 2) if prompt else 0.0,
         "tokens_saved": cached,
+        "cache_misses": cache_misses,
         "cost_engine": round(cost_engine, 1), "cost_naive": round(cost_naive, 1),
         "cost_saving_pct": round(100.0 * (1.0 - cost_engine / cost_naive), 2) if cost_naive else 0.0,
         "pack_events": len(packs), "pack_p50_ms": None if p50 is None else round(p50, 3), "pack_p95_ms": None if p95 is None else round(p95, 3),
@@ -237,6 +265,148 @@ def change_key(telemetry_db: str | Path | None, memory_db: str | Path | None) ->
     return key
 
 
+# -- Hermes control plane (allowlisted, shell=False, read-only config) ---------------------------------
+
+def resolve_hermes_cli() -> str | None:
+    """Absolute path of the ``hermes`` executable on PATH (``.cmd``/``.exe`` on Windows), else None."""
+    return shutil.which("hermes")
+
+
+def run_hermes(args: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess:
+    """Run ``hermes <args>`` without a shell, capturing output. Raises :class:`HermesCliUnavailable`."""
+    executable = resolve_hermes_cli()
+    if not executable:
+        raise HermesCliUnavailable("hermes CLI not found on PATH")
+    return subprocess.run([executable, *args], shell=False, timeout=timeout, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def _hermes_home() -> Path:
+    from ..plugin.deploy import resolve_hermes_home  # local import keeps the dashboard import graph small
+    return resolve_hermes_home()
+
+
+def read_config_modes(config_path: str | Path | None = None) -> dict[str, Any]:
+    """Best-effort read of ``context.engine`` and ``memory.provider`` from ``config.yaml`` (read-only, no YAML dep)."""
+    path = Path(config_path) if config_path else _hermes_home() / "config.yaml"
+    out: dict[str, Any] = {"config_path": str(path), "exists": path.exists(), "context_engine": None, "memory_provider": None}
+    if not path.exists():
+        return out
+    section: str | None = None
+    try:
+        for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            line = raw.split("#", 1)[0].rstrip()
+            if not line.strip():
+                continue
+            top = re.match(r"^([A-Za-z_][\w-]*):\s*$", line)
+            if top:
+                section = top.group(1)
+                continue
+            child = re.match(r"^\s+([A-Za-z_][\w-]*):\s*(.*?)\s*$", line)
+            if child and section == "context" and child.group(1) == "engine" and out["context_engine"] is None:
+                out["context_engine"] = child.group(2).strip("'\"") or None
+            elif child and section == "memory" and child.group(1) == "provider" and out["memory_provider"] is None:
+                out["memory_provider"] = child.group(2).strip("'\"") or None
+    except OSError:
+        pass
+    return out
+
+
+def control_status(memory_db: str | Path | None = None, config_path: str | Path | None = None) -> dict[str, Any]:
+    """Current engine / provider (from config), whether the hermes CLI is reachable, and memory index stats."""
+    modes = read_config_modes(config_path)
+    try:
+        cli = resolve_hermes_cli()
+    except Exception:  # defensive
+        cli = None
+    return {
+        **modes,
+        "hermes_cli": cli,
+        "hermes_home": str(_hermes_home()),
+        "allowed": {target: list(values) for target, values in CONTROL_TARGETS.items()},
+        "memory": memory_snapshot(memory_db),
+        "restart_hint": "Config changes apply only after a gateway restart and a NEW chat (engines are chosen per agent build).",
+    }
+
+
+def switch_mode(target: str, value: str, *, runner=None, timeout: float = HERMES_TIMEOUT_S) -> dict[str, Any]:
+    """``hermes config set <target> <value>`` — strict allowlist on both; never a shell."""
+    allowed = CONTROL_TARGETS.get(target)
+    if allowed is None:
+        raise ValueError(f"unknown control target {target!r}")
+    if value not in allowed:
+        raise ValueError(f"{target} must be one of {', '.join(allowed)} (got {value!r})")
+    run = runner or run_hermes
+    try:
+        proc = run(["config", "set", target, value], timeout=timeout)
+    except HermesCliUnavailable as exc:
+        return {"ok": False, "error": str(exc), "status": 503}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"hermes config set timed out after {timeout:g}s", "status": 504}
+    ok = proc.returncode == 0
+    return {"ok": ok, "target": target, "value": value, "returncode": proc.returncode,
+            "stdout": (proc.stdout or "").strip()[-2000:], "stderr": (proc.stderr or "").strip()[-2000:],
+            "restart_required": True, "status": 200 if ok else 502}
+
+
+def restart_gateway(*, runner=None, timeout: float = RESTART_TIMEOUT_S) -> dict[str, Any]:
+    """``hermes gateway restart`` without a shell; reports stdout/stderr for the toast."""
+    run = runner or run_hermes
+    try:
+        proc = run(["gateway", "restart"], timeout=timeout)
+    except HermesCliUnavailable as exc:
+        return {"ok": False, "error": str(exc), "status": 503}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"hermes gateway restart timed out after {timeout:g}s (it may still be restarting)",
+                "status": 504}
+    ok = proc.returncode == 0
+    return {"ok": ok, "returncode": proc.returncode, "stdout": (proc.stdout or "").strip()[-4000:],
+            "stderr": (proc.stderr or "").strip()[-4000:], "status": 200 if ok else 502}
+
+
+# -- single instance + silent-start logging ---------------------------------------------------------
+
+def health_payload() -> dict[str, Any]:
+    return {"ok": True, "app": APP_ID}
+
+
+def probe_health(port: int, host: str = "127.0.0.1", *, timeout: float = 0.6) -> str:
+    """``"running"`` if our HUD already listens there, ``"foreign"`` if something else does, ``"free"`` otherwise."""
+    url = f"http://{host}:{int(port)}/api/health"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            try:
+                payload = json.loads(response.read().decode("utf-8"))
+            except ValueError:
+                return "foreign"
+            return "running" if isinstance(payload, dict) and payload.get("app") == APP_ID and payload.get("ok") is True else "foreign"
+    except urllib.error.HTTPError:
+        return "foreign"
+    except (urllib.error.URLError, OSError, ValueError):
+        return "free"
+
+
+def hud_log_path() -> Path:
+    """``%LOCALAPPDATA%\\cache-aware-context\\hud.log`` (next to the telemetry DB; outside any synced repo)."""
+    return default_db_path().parent / "hud.log"
+
+
+def write_startup_error(text: str) -> Path | None:
+    """Append an uncaught startup error to ``hud.log`` (for ``pythonw.exe`` launches without a console)."""
+    try:
+        path = hud_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{dt.datetime.now().isoformat(timespec='seconds')}  {text.rstrip()}\n")
+        return path
+    except OSError:
+        return None
+
+
+def _console_available() -> bool:
+    return sys.stdout is not None and sys.stderr is not None
+
+
 # -- HTTP --------------------------------------------------------------------------------------------
 
 class DashboardRequestHandler(BaseHTTPRequestHandler):
@@ -246,33 +416,90 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # keep the console quiet
         return
 
+    # -- routing ---------------------------------------------------------------------------------
+
     def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
         path = self.path.split("?", 1)[0]
         if path == "/":
-            self._send(self.server.index_html.encode("utf-8"), "text/html; charset=utf-8")
+            self._send(self.server.render_index().encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/snapshot":
             self._send_json(self.server.snapshot())
         elif path == "/api/stream":
             self._stream()
-        elif path == "/healthz":
-            self._send_json({"ok": True})
+        elif path in ("/healthz", "/api/health"):
+            self._send_json(health_payload(), no_store=True)
+        elif path == "/api/control/status":
+            self._send_json(self.server.control_status())
         else:
             self._send(b"not found", "text/plain; charset=utf-8", status=404)
 
-    def _send(self, body: bytes, content_type: str, status: int = 200) -> None:
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        allowed, reason = self._authorize()
+        if not allowed:
+            self._send_json({"ok": False, "error": reason}, status=403)
+            return
+        body = self._read_json()
+        try:
+            if path == "/api/shutdown":
+                self.server.request_shutdown()
+                self._send_json({"ok": True, "status": "shutting_down"})
+            elif path == "/api/control/mode":
+                result = switch_mode(str(body.get("target", "")), str(body.get("value", "")))
+                self._send_json(result, status=int(result.get("status", 200)))
+            elif path == "/api/control/restart-gateway":
+                result = restart_gateway()
+                self._send_json(result, status=int(result.get("status", 200)))
+            else:
+                self._send_json({"ok": False, "error": "not found"}, status=404)
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+
+    # -- authorization ---------------------------------------------------------------------------
+
+    def _authorize(self) -> tuple[bool, str]:
+        host = (self.headers.get("Host") or "").strip()
+        hostname = urlparse("//" + host).hostname if host else ""
+        if hostname not in LOOPBACK_HOSTS:
+            return False, "Host header is not loopback"
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            parsed = urlparse(origin)
+            if parsed.scheme not in ("http", "https") or parsed.hostname not in LOOPBACK_HOSTS:
+                return False, "Origin is not loopback"
+        if (self.headers.get("X-HUD-Token") or "") != self.server.token:
+            return False, "missing or invalid X-HUD-Token"
+        return True, ""
+
+    def _read_json(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            payload = {}
+        return payload if isinstance(payload, dict) else {}
+
+    # -- responses -------------------------------------------------------------------------------
+
+    def _send(self, body: bytes, content_type: str, status: int = 200, no_store: bool = True) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-store" if no_store else "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, payload: Any, status: int = 200) -> None:
-        self._send(json.dumps(payload, default=str).encode("utf-8"), "application/json; charset=utf-8", status)
+    def _send_json(self, payload: Any, status: int = 200, no_store: bool = True) -> None:
+        self._send(json.dumps(payload, default=str).encode("utf-8"), "application/json; charset=utf-8", status, no_store)
 
     def _stream(self) -> None:
-        """SSE: a snapshot whenever the DBs change (checked each second), heartbeat every 15 s."""
+        """SSE: a snapshot whenever the DBs change (checked each second), heartbeat every 15 s, clean close on shutdown."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -282,7 +509,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         last_key = None
         last_heartbeat = time.monotonic()
         try:
-            while not self.wfile.closed:
+            while not self.server.shutting_down and not self.wfile.closed:
                 key = self.server.change_key()
                 if key != last_key:
                     last_key = key
@@ -294,18 +521,23 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(b": heartbeat\n\n")
                     self.wfile.flush()
                 time.sleep(self.server.interval_s)
+            self.wfile.write(b"event: shutdown\ndata: {\"status\": \"shutting_down\"}\n\n")
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """Loopback-only HUD server. Refuses to bind to any non-loopback address."""
+    """Loopback-only HUD server with a per-process CSRF token. Refuses to bind to any non-loopback address."""
 
-    allow_reuse_address = True
+    # Windows: SO_REUSEADDR would let a second HUD bind the SAME port silently, so it stays off there
+    # (a listening socket rebinds fine after TIME_WAIT on Windows); POSIX keeps it to survive TIME_WAIT.
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
     def __init__(self, host: str = "127.0.0.1", port: int = DEFAULT_PORT, *, telemetry_db: str | Path | None = None,
-                 memory_db: str | Path | None = None, interval_s: float = 1.0, heartbeat_s: float = 15.0):
+                 memory_db: str | Path | None = None, interval_s: float = 1.0, heartbeat_s: float = 15.0,
+                 config_path: str | Path | None = None):
         if host not in LOOPBACK_HOSTS:
             raise ValueError(f"refusing to bind to non-loopback address {host!r}; the HUD is local-only (127.0.0.1)")
         index_file = STATIC_DIR / "index.html"
@@ -313,9 +545,12 @@ class DashboardServer(ThreadingHTTPServer):
             raise FileNotFoundError(f"HUD asset missing: {index_file}")
         self.telemetry_db = Path(telemetry_db) if telemetry_db else default_db_path()
         self.memory_db = Path(memory_db) if memory_db else default_memory_db_path()
+        self.config_path = Path(config_path) if config_path else None
         self.interval_s = float(interval_s)
         self.heartbeat_s = float(heartbeat_s)
-        self.index_html = index_file.read_text(encoding="utf-8")
+        self.index_template = index_file.read_text(encoding="utf-8")
+        self.token = secrets.token_urlsafe(24)
+        self.shutting_down = False
         self._lock = threading.Lock()
         super().__init__((host, int(port)), DashboardRequestHandler)
 
@@ -324,38 +559,88 @@ class DashboardServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         return f"http://{'127.0.0.1' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}/"
 
+    def render_index(self) -> str:
+        """The HUD page with this process's CSRF token injected (the token never appears in any JSON API)."""
+        return self.index_template.replace(TOKEN_PLACEHOLDER, self.token)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return build_snapshot(self.telemetry_db, self.memory_db)
 
+    def control_status(self) -> dict[str, Any]:
+        with self._lock:
+            return control_status(self.memory_db, self.config_path)
+
     def change_key(self) -> tuple:
         return change_key(self.telemetry_db, self.memory_db)
 
+    def request_shutdown(self) -> None:
+        """Stop SSE loops, then stop the accept loop and release the port from a helper thread.
+
+        The handler must answer ``200`` first, so the stop runs elsewhere; ``server_close()`` is idempotent,
+        so a host that also closes (``run()``'s ``finally``) is harmless — and a host that forgets still
+        frees the port instead of leaving a bound-but-not-accepting socket behind.
+        """
+        self.shutting_down = True
+
+        def _stop() -> None:
+            try:
+                self.shutdown()
+            finally:
+                self.server_close()
+        threading.Thread(target=_stop, daemon=True).start()
+
 
 def serve(port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", telemetry_db: str | Path | None = None,
-          memory_db: str | Path | None = None, open_browser: bool = False) -> DashboardServer:
-    """Bind the HUD (does not block). Call ``serve_forever()`` yourself or use :func:`run`."""
-    server = DashboardServer(host, port, telemetry_db=telemetry_db, memory_db=memory_db)
+          memory_db: str | Path | None = None, open_browser: bool = False, config_path: str | Path | None = None) -> DashboardServer:
+    """Bind the HUD (does not block; no single-instance probe — use :func:`run` for the CLI entry point)."""
+    server = DashboardServer(host, port, telemetry_db=telemetry_db, memory_db=memory_db, config_path=config_path)
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(server.url)).start()
     return server
 
 
 def run(port: int = DEFAULT_PORT, *, host: str = "127.0.0.1", telemetry_db: str | Path | None = None,
-        memory_db: str | Path | None = None, open_browser: bool = False, stream: Any = sys.stdout) -> int:
-    """Blocking entry point (``cache-aware-context dashboard``); Ctrl+C shuts down cleanly."""
-    try:
-        server = serve(port, host=host, telemetry_db=telemetry_db, memory_db=memory_db, open_browser=open_browser)
-    except (ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        memory_db: str | Path | None = None, open_browser: bool = False, stream: Any = sys.stdout,
+        opener=None, probe=None) -> int:
+    """Blocking entry point (``cache-aware-context dashboard``); single-instance, clean Ctrl+C, silent-start log.
+
+    If our HUD already listens on ``host:port`` the browser is opened on it and ``0`` is returned without binding;
+    if a *different* process owns the port nothing is opened and ``1`` is returned.
+    """
+    open_url = opener or webbrowser.open
+    state = (probe or probe_health)(port, host)
+    if state == "running":
+        url = f"http://{host}:{int(port)}/"
+        print(f"HUD already running -> {url}", file=stream)
+        open_url(url)
+        return 0
+    if state == "foreign":
+        message = f"port {port} on {host} is used by another application; choose another --port"
+        print(f"error: {message}", file=sys.stderr)
         return 1
-    print(f"Cache-Aware Context HUD  ->  {server.url}   (loopback only; Ctrl+C to stop)", file=stream)
-    print(f"  telemetry: {server.telemetry_db}{'  (missing)' if not server.telemetry_db.exists() else ''}", file=stream)
-    print(f"  memory:    {server.memory_db}{'  (missing)' if not server.memory_db.exists() else ''}", file=stream)
+    try:
+        server = serve(port, host=host, telemetry_db=telemetry_db, memory_db=memory_db, open_browser=open_browser, config_path=None)
+    except (ValueError, OSError) as exc:
+        message = f"cannot start the HUD on {host}:{port}: {exc}"
+        if _console_available():
+            print(f"error: {message}", file=sys.stderr)
+        else:
+            write_startup_error(message)
+        return 1
+    if _console_available():
+        print(f"Cache-Aware Context HUD  ->  {server.url}   (loopback only; Ctrl+C or the Power Off button stops it)", file=stream)
+        print(f"  telemetry: {server.telemetry_db}{'  (missing)' if not server.telemetry_db.exists() else ''}", file=stream)
+        print(f"  memory:    {server.memory_db}{'  (missing)' if not server.memory_db.exists() else ''}", file=stream)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        print("\nshutting down…", file=stream)
+        if _console_available():
+            print("\nshutting down…", file=stream)
+    except Exception as exc:  # uncaught error: pythonw.exe has no console -> hud.log
+        if not _console_available():
+            write_startup_error(f"Unhandled server error: {exc!r}")
+        raise
     finally:
         server.server_close()
     return 0

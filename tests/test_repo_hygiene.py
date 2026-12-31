@@ -37,7 +37,7 @@ PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".zip", ".db"}
-RUNTIME_ARTIFACT = re.compile(r"(\.(db|sqlite|sqlite3|log|pyc|pyo)$|(^|/)\.venv/|(^|/)__pycache__/|(^|/)\.pytest_cache/|(^|/)\.env($|\.)|\.db-(wal|shm)$)")
+RUNTIME_ARTIFACT = re.compile(r"(\.(db|sqlite|sqlite3|log|pyc|pyo|lnk|exe)$|(^|/)\.venv/|(^|/)__pycache__/|(^|/)\.pytest_cache/|(^|/)\.env($|\.)|\.db-(wal|shm)$|(^|/)dist/)")
 
 
 def tracked_files() -> list[str]:
@@ -105,5 +105,5 @@ def test_no_runtime_artifacts_are_tracked():
 
 def test_gitignore_covers_runtime_data_and_secrets():
     ignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
-    for entry in (".venv/", "__pycache__/", "*.db", "*.sqlite", ".env", ".env.*", "*.log", ".pytest_cache/"):
+    for entry in (".venv/", "__pycache__/", "*.db", "*.sqlite", ".env", ".env.*", "*.log", ".pytest_cache/", "*.lnk", "*.exe", "dist/"):
         assert entry in ignore, f".gitignore lacks {entry}"

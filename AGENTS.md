@@ -82,6 +82,10 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dep
 .venv/Scripts/python.exe -m cache_aware_context search "<query>" [--k 10] [--mode hybrid|bm25|vector] [--json]
 .venv/Scripts/python.exe -m cache_aware_context dashboard [--port 8765] [--open]   # live HUD, 127.0.0.1 only
 .venv/Scripts/python.exe -m cache_aware_context watch [--interval 1.5] [--once]     # compact terminal summary
+.venv/Scripts/python.exe -m cache_aware_context install-shortcut [--port 8765]     # Windows Desktop shortcut (.lnk is git-ignored)
+
+# NEVER from an agent session (they touch the user's live setup): `hermes config set …`, `hermes gateway restart`,
+# the HUD's POST /api/control/* and the Desktop shortcut's target. Tests fake the Hermes CLI (`tests/test_dashboard_control.py`).
 
 # benchmarks (Hermes runtime recommended: Python 3.14.9 / numpy 2.5.5)
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000 --out docs/BENCHMARKS_PHASE2.md
