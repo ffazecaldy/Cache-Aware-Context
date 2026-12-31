@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache-Aware Context — live HUD</title>
+<style>
+  :root { --bg:#0D1117; --panel:#161B22; --border:#30363D; --text:#E6EDF3; --muted:#8B949E; --green:#10B981; --amber:#F59E0B; --violet:#8B5CF6; --red:#EF4444; --blue:#38BDF8; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
+  header.bar { display:flex; align-items:center; gap:18px; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; }
+  .brand { font-weight:700; letter-spacing:.08em; font-size:13px; }
+  .brand small { color:var(--muted); font-weight:500; margin-left:8px; letter-spacing:0; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; box-shadow:0 0 0 3px rgba(255,255,255,.03); }
+  .dot.ok { background:var(--green); } .dot.bad { background:var(--red); }
+  .muted { color:var(--muted); }
+  select { background:#0D1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; max-width:260px; }
+  .eng { font-size:12px; font-weight:700; letter-spacing:.06em; padding:3px 10px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
+  .eng.locked { color:var(--green); border-color:var(--green); } .eng.repacked { color:var(--amber); border-color:var(--amber); } .eng.pass { color:var(--muted); }
+  code.hash { font:12px/1.4 ui-monospace, Consolas, monospace; color:var(--violet); }
+  main { padding:18px 20px 40px; max-width:1400px; margin:0 auto; }
+  .banner { border:1px solid var(--amber); background:rgba(245,158,11,.08); border-radius:10px; padding:14px 18px; margin-bottom:18px; }
+  .banner h3 { margin:0 0 6px; color:var(--amber); font-size:14px; }
+  .banner pre { background:#0D1117; border:1px solid var(--border); border-radius:6px; padding:8px 12px; margin:8px 0 0; font:12px/1.5 ui-monospace, Consolas, monospace; color:var(--green); white-space:pre-wrap; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }
+  .card .label { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  .card .value { font-size:26px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .card .sub { font-size:11px; color:var(--muted); margin-top:2px; }
+  .green { color:var(--green); } .amber { color:var(--amber); } .violet { color:var(--violet); } .red { color:var(--red); } .blue { color:var(--blue); }
+  .zone { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px 16px; margin-bottom:18px; }
+  .zone h4 { margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+  .stack { display:flex; height:22px; border-radius:6px; overflow:hidden; background:#21262D; border:1px solid var(--border); }
+  .stack span { display:block; height:100%; transition:width .4s ease; }
+  .stack .prefix { background:var(--green); } .stack .suffix { background:var(--violet); } .stack .free { background:transparent; }
+  .legend { display:flex; flex-wrap:wrap; gap:16px; margin-top:8px; font-size:12px; color:var(--muted); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:middle; }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin-bottom:10px; }
+  .tabs button { background:transparent; color:var(--muted); border:0; border-bottom:2px solid transparent; padding:8px 12px; font-size:13px; cursor:pointer; }
+  .tabs button.active { color:var(--text); border-bottom-color:var(--violet); }
+  .tables { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:6px 10px; overflow:auto; max-height:460px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #21262D; white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); }
+  td.num { text-align:right; }
+  .pill { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
+  .pill.ok { color:var(--green); border-color:var(--green); } .pill.warn { color:var(--amber); border-color:var(--amber); } .pill.err { color:var(--red); border-color:var(--red); }
+  footer { color:var(--muted); font-size:11px; padding:0 20px 24px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">CACHE-AWARE CONTEXT <small>live HUD</small></div>
+  <div><span id="conn" class="dot"></span><span id="connText" class="muted">connecting…</span></div>
+  <select id="session" title="session filter"><option value="">All sessions</option></select>
+  <div id="engine" class="eng pass">NO DATA</div>
+  <code id="prefix" class="hash">—</code>
+  <span id="updated" class="muted"></span>
+</header>
+<main>
+  <section id="empty" class="banner hidden">
+    <h3>No live telemetry yet — the engine is installed but not attached to a session</h3>
+    <div class="muted">Activate the unified engine, then restart so long-running agents are rebuilt, and start a <b>new</b> chat (the engine is chosen once per agent build):</div>
+    <pre>hermes config set context.engine cache-aware-context
+hermes gateway restart</pre>
+  </section>
+  <section class="kpis">
+    <div class="card"><div class="label">Cache hit</div><div class="value green" id="kHit">—</div><div class="sub" id="kHitSub">cached / prompt tokens</div></div>
+    <div class="card"><div class="label">Tokens saved (cached)</div><div class="value green" id="kSaved">—</div><div class="sub" id="kSavedSub">across N API calls</div></div>
+    <div class="card"><div class="label">Cost vs naive</div><div class="value" id="kCost">—</div><div class="sub" id="kCostSub">cached reads priced at 1/5.4</div></div>
+    <div class="card"><div class="label">Pack latency p50 / p95</div><div class="value violet" id="kPack">—</div><div class="sub" id="kPackSub">select_context()</div></div>
+    <div class="card"><div class="label">Dead-ends pruned</div><div class="value amber" id="kPruned">—</div><div class="sub" id="kPrunedSub">branches · tokens evicted</div></div>
+    <div class="card"><div class="label">Loop guardrail alerts</div><div class="value amber" id="kGuard">—</div><div class="sub" id="kGuardSub">steering messages · loop warnings</div></div>
+  </section>
+  <section class="zone">
+    <h4>Zone A (immutable prefix) · Zone B (dynamic suffix) · free budget</h4>
+    <div class="stack"><span id="barPrefix" class="prefix" style="width:0"></span><span id="barSuffix" class="suffix" style="width:0"></span><span id="barFree" class="free" style="width:100%"></span></div>
+    <div class="legend">
+      <span><i style="background:var(--green)"></i>Zone A <b id="zPrefix" class="green">—</b> tokens</span>
+      <span><i style="background:var(--violet)"></i>Zone B <b id="zSuffix" class="violet">—</b> tokens</span>
+      <span><i style="background:#30363D"></i>free <b id="zFree">—</b> of <b id="zBudget">—</b></span>
+      <span>knapsack: <b id="zSelected" class="violet">—</b> selected · <b id="zDropped" class="amber">—</b> dropped</span>
+      <span>prefix stability <b id="zStable" class="green">—</b></span>
+      <span>memory index <b id="zMemory">—</b></span>
+    </div>
+  </section>
+  <section class="feed">
+    <div class="tabs">
+      <button data-tab="api" class="active">API Calls</button>
+      <button data-tab="pack">Context Packing &amp; DAG</button>
+      <button data-tab="mem">Hybrid Memory</button>
+    </div>
+    <div class="tables">
+      <table id="tApi"><thead><tr><th>#</th><th>time</th><th>session</th><th class="num">prompt</th><th class="num">cached</th><th class="num">uncached</th><th class="num">completion</th><th class="num">hit %</th><th class="num">latency</th></tr></thead><tbody></tbody></table>
+      <table id="tPack" class="hidden"><thead><tr><th>time</th><th>session</th><th>prefix</th><th>status</th><th class="num">prefix tok</th><th class="num">suffix tok</th><th class="num">budget</th><th class="num">blocks sel/drop</th><th class="num">dead-ends</th><th class="num">tok pruned</th><th>guardrail</th><th class="num">pack ms</th></tr></thead><tbody></tbody></table>
+      <table id="tMem" class="hidden"><thead><tr><th>time</th><th>session</th><th>query</th><th>mode</th><th class="num">hits</th><th class="num">top score</th><th class="num">latency</th><th>top sources</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+</main>
+<footer>bound to 127.0.0.1 · SQLite opened read-only · live via Server-Sent Events (push only on DB change, heartbeat every 15 s)</footer>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const nf = new Intl.NumberFormat('en-US');
+  const fmtInt = (v) => (v === null || v === undefined) ? '—' : nf.format(Math.round(v));
+  const fmtMs = (v) => (v === null || v === undefined) ? '—' : (v >= 100 ? Math.round(v) + ' ms' : v.toFixed(2) + ' ms');
+  const fmtTime = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString() : '—';
+  const short = (s, n = 14) => (s || '').length > n ? s.slice(0, n) + '…' : (s || '—');
+  let latest = null;
+  let tab = 'api';
+
+  function clear(tbl) { const tb = tbl.querySelector('tbody'); while (tb.firstChild) tb.removeChild(tb.firstChild); return tb; }
+  function row(tb, cells) {
+    const tr = document.createElement('tr');
+    for (const c of cells) {
+      const td = document.createElement('td');
+      if (c && typeof c === 'object') { if (c.cls) td.className = c.cls; td.textContent = c.text; }
+      else { td.textContent = c === null || c === undefined ? '—' : String(c); }
+      tr.appendChild(td);
+    }
+    tb.appendChild(tr);
+  }
+  const pill = (text, kind) => ({ text, cls: kind || '' });
+  const matches = (sessionId) => !$('session').value || sessionId === $('session').value;
+
+  function render(snap) {
+    latest = snap;
+    const k = snap.kpis || {};
+    $('updated').textContent = 'updated ' + (snap.generated_at || '').replace('T', ' ');
+    $('empty').classList.toggle('hidden', !k.empty_state);
+    $('kHit').textContent = (k.cache_hit_pct || 0).toFixed(1) + ' %';
+    $('kHitSub').textContent = fmtInt(k.cached_tokens) + ' cached / ' + fmtInt(k.prompt_tokens) + ' prompt tokens';
+    $('kSaved').textContent = fmtInt(k.tokens_saved);
+    $('kSavedSub').textContent = 'across ' + fmtInt(k.api_calls) + ' API calls';
+    $('kCost').textContent = (k.cost_saving_pct || 0).toFixed(1) + ' %';
+    $('kCost').className = 'value ' + ((k.cost_saving_pct || 0) > 0 ? 'green' : '');
+    $('kCostSub').textContent = 'engine ' + fmtInt(k.cost_engine) + ' vs naive ' + fmtInt(k.cost_naive) + ' (cached at 1/5.4)';
+    $('kPack').textContent = (k.pack_p50_ms === null ? '—' : fmtMs(k.pack_p50_ms)) + ' / ' + (k.pack_p95_ms === null ? '—' : fmtMs(k.pack_p95_ms));
+    $('kPackSub').textContent = fmtInt(k.pack_events) + ' select_context calls';
+    $('kPruned').textContent = fmtInt(k.dead_ends_tokens_pruned) + ' tok';
+    $('kPrunedSub').textContent = fmtInt(k.dead_ends_pruned) + ' dead-end branches collapsed into lessons';
+    $('kGuard').textContent = fmtInt(k.guardrail_alerts);
+    $('kGuardSub').textContent = 'steering messages · ' + fmtInt(k.loop_warnings) + ' loop warnings recorded';
+
+    const a = k.active || {};
+    const eng = $('engine');
+    eng.textContent = a.engine_status || 'NO DATA';
+    eng.className = 'eng ' + (a.engine_status === 'LOCKED PREFIX' ? 'locked' : a.engine_status === 'REPACKED' ? 'repacked' : 'pass');
+    $('prefix').textContent = a.prefix_hash ? 'prefix ' + a.prefix_hash : 'prefix —';
+    const budget = Math.max(1, a.budget_tokens || 0);
+    const p = Math.min(100, 100 * (a.prefix_tokens || 0) / budget), s = Math.min(100 - p, 100 * (a.suffix_tokens || 0) / budget);
+    $('barPrefix').style.width = p + '%'; $('barSuffix').style.width = s + '%'; $('barFree').style.width = Math.max(0, 100 - p - s) + '%';
+    $('zPrefix').textContent = fmtInt(a.prefix_tokens); $('zSuffix').textContent = fmtInt(a.suffix_tokens);
+    $('zFree').textContent = fmtInt(Math.max(0, budget - (a.prefix_tokens || 0) - (a.suffix_tokens || 0))); $('zBudget').textContent = fmtInt(budget);
+    $('zSelected').textContent = fmtInt(a.selected_blocks); $('zDropped').textContent = fmtInt(a.dropped_blocks);
+    $('zStable').textContent = k.prefix_stability_pct === null || k.prefix_stability_pct === undefined ? '—' : k.prefix_stability_pct.toFixed(1) + ' %';
+    const m = snap.memory || {};
+    $('zMemory').textContent = m.exists ? (fmtInt(m.chunks) + ' chunks · int8 ' + m.int8_mb + ' MB vs float32 ' + m.float32_mb + ' MB' + (m.ratio ? ' (' + m.ratio + '×)' : '')) : 'not built yet (cache-aware-context index <path>)';
+
+    const sel = $('session'); const current = sel.value;
+    const ids = [...new Set((snap.telemetry.sessions || []).map(s => s.session_id).filter(Boolean))];
+    while (sel.firstChild) sel.removeChild(sel.firstChild);
+    const all = document.createElement('option'); all.value = ''; all.textContent = 'All sessions'; sel.appendChild(all);
+    for (const id of ids) { const o = document.createElement('option'); o.value = id; o.textContent = short(id, 24); sel.appendChild(o); }
+    sel.value = ids.includes(current) ? current : '';
+
+    const t = snap.telemetry || {};
+    const api = clear($('tApi'));
+    (t.api_calls || []).filter(e => matches(e.session_id)).forEach((e, i) => row(api, [i + 1, fmtTime(e.ts), short(e.session_id), { text: fmtInt(e.prompt_tokens), cls: 'num' }, { text: fmtInt(e.cached_tokens), cls: 'num' }, { text: fmtInt(e.input_tokens), cls: 'num' }, { text: fmtInt(e.completion_tokens), cls: 'num' }, { text: e.prompt_tokens ? (100 * e.cached_tokens / e.prompt_tokens).toFixed(1) + '%' : '—', cls: 'num' }, { text: fmtMs(e.latency_ms), cls: 'num' }]));
+    const pk = clear($('tPack'));
+    (t.pack_events || []).filter(e => matches(e.session_id)).forEach(e => row(pk, [fmtTime(e.ts), short(e.session_id), e.prefix_hash || '—', e.fallback_passthrough ? pill('PASS-THROUGH', '') : e.repacked ? pill('REPACKED', 'warn') : pill('LOCKED PREFIX', 'ok'), { text: fmtInt(e.prefix_tokens), cls: 'num' }, { text: fmtInt(e.suffix_tokens), cls: 'num' }, { text: fmtInt(e.budget_tokens), cls: 'num' }, { text: fmtInt(e.selected_blocks) + ' / ' + fmtInt(e.dropped_blocks), cls: 'num' }, { text: fmtInt(e.dead_ends_pruned), cls: 'num' }, { text: fmtInt(e.tokens_pruned), cls: 'num' }, e.guardrail_triggered ? pill('STEERED', 'warn') : '—', { text: fmtMs(e.pack_ms), cls: 'num' }]));
+    const mm = clear($('tMem'));
+    (t.retrieval_events || []).filter(e => matches(e.session_id)).forEach(e => {
+      let src = '—';
+      try { src = JSON.parse(e.top_sources_json || '[]').map(s => s.source + ' ' + Number(s.score).toFixed(3)).join(', ') || '—'; } catch (_) {}
+      row(mm, [fmtTime(e.ts), short(e.session_id), e.query_preview || '—', e.mode, { text: fmtInt(e.hits_count), cls: 'num' }, { text: e.top_score === null || e.top_score === undefined ? '—' : Number(e.top_score).toFixed(4), cls: 'num' }, { text: fmtMs(e.latency_ms), cls: 'num' }, src]);
+    });
+  }
+
+  function setConn(ok, text) { $('conn').className = 'dot ' + (ok ? 'ok' : 'bad'); $('connText').textContent = text; }
+
+  function connect() {
+    let es;
+    try { es = new EventSource('/api/stream'); } catch (_) { setConn(false, 'SSE unavailable — polling'); poll(); return; }
+    es.addEventListener('snapshot', (ev) => { setConn(true, 'live'); try { render(JSON.parse(ev.data)); } catch (err) { console.error('render failed', err); } });
+    es.onerror = () => { setConn(false, 'reconnecting…'); es.close(); setTimeout(connect, 3000); };
+  }
+  function poll() { fetch('/api/snapshot').then(r => r.json()).then(render).catch(() => {}); setTimeout(poll, 2000); }
+
+  for (const b of document.querySelectorAll('.tabs button')) {
+    b.addEventListener('click', () => {
+      tab = b.dataset.tab;
+      for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('active', x === b);
+      $('tApi').classList.toggle('hidden', tab !== 'api'); $('tPack').classList.toggle('hidden', tab !== 'pack'); $('tMem').classList.toggle('hidden', tab !== 'mem');
+      if (latest) render(latest);
+    });
+  }
+  $('session').addEventListener('change', () => { if (latest) render(latest); });
+  connect();
+})();
+</script>
+</body>
+</html>

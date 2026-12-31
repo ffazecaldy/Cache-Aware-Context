@@ -34,6 +34,9 @@ version = { attr = "cache_aware_context.__version__" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+cache_aware_context = ["dashboard/static/*.html", "hermes_plugin/**/*.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q -p no:cacheprovider"

@@ -50,6 +50,15 @@ cache-aware-context report
 
 ## Live results
 
+### Attempt 3 — live telemetry recorded by the engine (pass-through `cache-aware-telemetry`)
+
+Sessions created after the restart are recorded by the engine itself: over the first recorded multi-turn
+sessions the aggregate (anonymised) was **≈98.6 % cache hit** (3.07 M cached of 3.11 M prompt tokens, 9 API
+calls, 220 tool calls, `cache_write_tokens = 0`, zero uncached waste beyond the first prompt, tool repetition
+0.9 %, no loop warnings). z.ai populates `prompt_tokens_details.cached_tokens` for GLM-5.4 and Phase 1's
+`cache_hit_ratio` is exact. Switching `context.engine` to `cache-aware-context` adds the `pack_events` /
+`retrieval_events` rows the live HUD displays.
+
 ### Attempt 2 (after a Desktop-app restart, post-fix)
 
 - The engine **loaded in the real gateway process**: a new desktop session created after the restart wrote its

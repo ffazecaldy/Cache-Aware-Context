@@ -173,6 +173,17 @@ separate, optional component for Phase 4 if the steering message proves insuffic
 - Engineering README, `hermes plugins validate` clean, plugin-catalog compliance
   (`plugin-catalog/README.md` admission policy).
 
+## Observability (`dashboard/`, Step 1-2 of the HUD mission)
+
+- `pack_events` — one lightweight row per `select_context()` call (even untouched / fallback): prefix hash (12 chars),
+  prefix_stable, repacked, prefix/suffix/budget tokens, blocks selected/dropped, dead-ends pruned, tokens pruned,
+  guardrail triggered, pack_ms, fallback_passthrough. `retrieval_events` — one row per memory prefetch / search
+  (query preview, mode, hits, top score, latency, top sources). Both fail-safe: a telemetry error never reaches a Hermes turn.
+- `cache-aware-context dashboard` — stdlib `ThreadingHTTPServer` on **127.0.0.1 only** (refuses other hosts), SQLite opened
+  `mode=ro` + `query_only`, `GET /api/snapshot` (sessions, KPIs, recent events, memory index int8 vs float32 MB) and
+  `GET /api/stream` (SSE: pushes only when `PRAGMA data_version` / row counts change, heartbeat every 15 s). Single-file dark UI
+  (`static/index.html`), every dynamic string via `textContent`. `cache-aware-context watch` = the same summary in the terminal.
+
 ## Operational constraints
 
 - In-process plugins run in Hermes's isolated runtime (**Python 3.14.9, numpy 2.5.5** on this

@@ -1,10 +1,12 @@
-"""Command line: ``cache-aware-context <report|index|search|deploy|path>`` (also ``python -m cache_aware_context``).
+"""Command line: ``cache-aware-context <report|index|search|dashboard|watch|deploy|path>`` (also ``python -m cache_aware_context``).
 
-    report   terminal table of recorded sessions + aggregate summary (``--json`` for machines)
-    index    chunk + index a file or directory tree into the hybrid memory (BM25 + int8 vectors)
-    search   hybrid query (``--mode bm25|vector|hybrid``, ``--json``)
-    deploy   install the plugins into $HERMES_HOME/plugins and print how to enable them
-    path     print the telemetry DB location
+    report     terminal table of recorded sessions + aggregate summary (``--json`` for machines)
+    index      chunk + index a file or directory tree into the hybrid memory (BM25 + int8 vectors)
+    search     hybrid query (``--mode bm25|vector|hybrid``, ``--json``)
+    dashboard  live local web HUD on 127.0.0.1 (read-only DBs, Server-Sent Events; ``--open`` launches the browser)
+    watch      compact terminal summary refreshed in place (``--once`` for a single frame)
+    deploy     install the plugins into $HERMES_HOME/plugins and print how to enable them
+    path       print the telemetry DB location
 """
 
 from __future__ import annotations
@@ -58,6 +60,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_deploy = sub.add_parser("deploy", help="install the plugins into $HERMES_HOME/plugins")
     p_deploy.add_argument("--hermes-home", help="Hermes home (default: $HERMES_HOME, else ~/.hermes)")
     p_deploy.add_argument("--force", action="store_true", help="replace a non-matching plugin directory")
+
+    p_dash = sub.add_parser("dashboard", help="live local web HUD (loopback only, read-only DBs, Server-Sent Events)")
+    p_dash.add_argument("--port", type=int, default=8765, help="port (default 8765)")
+    p_dash.add_argument("--db", help=f"telemetry DB path (default: {default_db_path()})")
+    p_dash.add_argument("--memory-db", help=f"memory DB path (default: {default_memory_db_path()})")
+    p_dash.add_argument("--open", action="store_true", help="open the browser automatically")
+
+    p_watch = sub.add_parser("watch", help="compact terminal summary, refreshed in place")
+    p_watch.add_argument("--db", help="telemetry DB path")
+    p_watch.add_argument("--memory-db", help="memory DB path")
+    p_watch.add_argument("--interval", type=float, default=1.5, help="refresh interval in seconds (default 1.5)")
+    p_watch.add_argument("--once", action="store_true", help="print one frame and exit")
 
     p_path = sub.add_parser("path", help="print the telemetry DB path")
     p_path.add_argument("--db", help="telemetry DB path (default: the platform default)")
@@ -230,8 +244,65 @@ def cmd_path(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
-    handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path}
+    handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path,
+                "dashboard": cmd_dashboard, "watch": cmd_watch}
     return int(handlers[args.command](args) or 0)
+
+
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Blocking: serve the HUD on 127.0.0.1 until Ctrl+C."""
+    from .dashboard import run as dashboard_run
+    return dashboard_run(args.port, telemetry_db=args.db, memory_db=args.memory_db, open_browser=args.open)
+
+
+def render_watch_frame(snapshot: dict, *, width: int = 100) -> str:
+    """Compact multi-line summary for the terminal (one frame of ``cache-aware-context watch``)."""
+    from .dashboard import build_snapshot  # noqa: F401  (documented import path for callers)
+    k = snapshot.get("kpis", {})
+    a = k.get("active", {})
+    t = snapshot.get("telemetry", {})
+    m = snapshot.get("memory", {})
+    lines = [
+        f"CACHE-AWARE CONTEXT  ·  {snapshot.get('generated_at', '')}  ·  telemetry {'ok' if t.get('exists') else 'MISSING'}  ·  memory {'ok' if m.get('exists') else 'not built'}",
+        (f"hit {k.get('cache_hit_pct', 0):5.1f}%   cached {int(k.get('tokens_saved') or 0):>12,} tok   cost -{k.get('cost_saving_pct', 0):4.1f}% vs naive   "
+         f"pack p50/p95 {k.get('pack_p50_ms') if k.get('pack_p50_ms') is not None else '—'}/{k.get('pack_p95_ms') if k.get('pack_p95_ms') is not None else '—'} ms"),
+        (f"prefix stable {k.get('prefix_stability_pct') if k.get('prefix_stability_pct') is not None else '—'}%   dead-ends {int(k.get('dead_ends_pruned') or 0)} "
+         f"({int(k.get('dead_ends_tokens_pruned') or 0):,} tok evicted)   guardrail {int(k.get('guardrail_alerts') or 0)}   loop warnings {int(k.get('loop_warnings') or 0)}"),
+        (f"engine {a.get('engine_status', 'PASS-THROUGH')}  prefix {a.get('prefix_hash') or '—'}   zone A {int(a.get('prefix_tokens') or 0):,} + zone B "
+         f"{int(a.get('suffix_tokens') or 0):,} / budget {int(a.get('budget_tokens') or 0):,} tok   blocks sel/drop {int(a.get('selected_blocks') or 0)}/{int(a.get('dropped_blocks') or 0)}"),
+    ]
+    calls, packs, retrievals = t.get("api_calls") or [], t.get("pack_events") or [], t.get("retrieval_events") or []
+    if calls:
+        c = calls[0]
+        lines.append(f"last API call  : prompt {int(c.get('prompt_tokens') or 0):,}  cached {int(c.get('cached_tokens') or 0):,}  "
+                     f"hit {100 * (c.get('cached_tokens') or 0) / c['prompt_tokens'] if c.get('prompt_tokens') else 0:.1f}%  {c.get('latency_ms') or 0:.0f} ms  [{str(c.get('session_id') or '')[:14]}]")
+    if packs:
+        p = packs[0]
+        lines.append(f"last pack      : {p.get('repacked') and 'REPACKED' or ('PASS-THROUGH' if p.get('fallback_passthrough') else 'LOCKED PREFIX')}  "
+                     f"{p.get('pack_ms') or 0:.2f} ms  pruned {int(p.get('dead_ends_pruned') or 0)}  guardrail {'yes' if p.get('guardrail_triggered') else 'no'}")
+    if retrievals:
+        r = retrievals[0]
+        lines.append(f"last retrieval : '{str(r.get('query_preview') or '')[:40]}'  {r.get('mode')}  hits {int(r.get('hits_count') or 0)}  {r.get('latency_ms') or 0:.1f} ms")
+    if k.get("empty_state"):
+        lines.append("no live rows yet — activate the engine: hermes config set context.engine cache-aware-context  &&  hermes gateway restart  (new chat)")
+    return "\n".join(line[:width] if i == 0 else line for i, line in enumerate(lines)).rstrip()
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    """Refresh the compact summary in place until Ctrl+C (``--once`` prints a single frame)."""
+    import time
+    from .dashboard import build_snapshot
+    try:
+        while True:
+            frame = render_watch_frame(build_snapshot(args.db, args.memory_db))
+            if args.once:
+                print(frame)
+                return 0
+            sys.stdout.write("\x1b[2J\x1b[H" + frame + "\n")
+            sys.stdout.flush()
+            time.sleep(max(0.05, args.interval))
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -16,6 +16,7 @@ autocommit transaction so a crash never leaves a half-written turn.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -27,7 +28,7 @@ from ..paths import default_db_path
 from .analyzer import SessionMetrics, aggregate, session_metrics
 from .loopguard import MIN_SEQUENCE_LEN, WARNING_SEQUENCE_REPEAT, SequenceAnalysis, canonical_json
 
-SCHEMA_VERSION = 2  # 2: guardrail_interventions + context_packs (additive; IF NOT EXISTS DDL)
+SCHEMA_VERSION = 3  # 2: guardrail_interventions + context_packs · 3: pack_events + retrieval_events (additive; IF NOT EXISTS DDL)
 
 #: Canonical usage buckets exactly as Hermes builds ``usage_dict`` (agent/turn_usage.py:199-208).
 USAGE_INT_KEYS = (
@@ -161,6 +162,39 @@ CREATE TABLE IF NOT EXISTS context_packs (
     ts              REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_packs_session ON context_packs(session_row, id);
+
+CREATE TABLE IF NOT EXISTS pack_events (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id            TEXT NOT NULL,
+    ts                    REAL NOT NULL,
+    prefix_hash           TEXT NOT NULL DEFAULT '',
+    prefix_stable         INTEGER NOT NULL DEFAULT 1,
+    repacked              INTEGER NOT NULL DEFAULT 0,
+    prefix_tokens         INTEGER NOT NULL DEFAULT 0,
+    suffix_tokens         INTEGER NOT NULL DEFAULT 0,
+    budget_tokens         INTEGER NOT NULL DEFAULT 0,
+    selected_blocks       INTEGER NOT NULL DEFAULT 0,
+    dropped_blocks        INTEGER NOT NULL DEFAULT 0,
+    dead_ends_pruned      INTEGER NOT NULL DEFAULT 0,
+    tokens_pruned         INTEGER NOT NULL DEFAULT 0,
+    guardrail_triggered   INTEGER NOT NULL DEFAULT 0,
+    pack_ms               REAL,
+    fallback_passthrough  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_pack_events_session ON pack_events(session_id, id);
+
+CREATE TABLE IF NOT EXISTS retrieval_events (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id        TEXT NOT NULL,
+    ts                REAL NOT NULL,
+    query_preview     TEXT NOT NULL DEFAULT '',
+    mode              TEXT NOT NULL DEFAULT 'hybrid',
+    hits_count        INTEGER NOT NULL DEFAULT 0,
+    top_score         REAL,
+    latency_ms        REAL,
+    top_sources_json  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_retrieval_events_session ON retrieval_events(session_id, id);
 """
 
 
@@ -227,7 +261,8 @@ class TelemetryStore:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(DDL)
-        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
+        # the additive IF NOT EXISTS DDL above has brought any older DB to the current schema
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
         self._conn = conn
         return conn
 
@@ -452,6 +487,49 @@ class TelemetryStore:
 
     def pack_rows(self, session_row: int) -> list[sqlite3.Row]:
         return self._read("SELECT * FROM context_packs WHERE session_row = ? ORDER BY id", (session_row,))
+
+    # -- observability events (one row per select_context call / per retrieval; fail-safe by the callers) ------
+
+    def record_pack_event(
+        self, session_id: str, *, ts: float | None = None, prefix_hash: str = "", prefix_stable: bool = True,
+        repacked: bool = False, prefix_tokens: int = 0, suffix_tokens: int = 0, budget_tokens: int = 0,
+        selected_blocks: int = 0, dropped_blocks: int = 0, dead_ends_pruned: int = 0, tokens_pruned: int = 0,
+        guardrail_triggered: bool = False, pack_ms: float | None = None, fallback_passthrough: bool = False,
+    ) -> int:
+        """One lightweight row per ``select_context`` call (written even when the request is left untouched)."""
+        cursor = self._write(
+            "INSERT INTO pack_events(session_id, ts, prefix_hash, prefix_stable, repacked, prefix_tokens, suffix_tokens, "
+            "budget_tokens, selected_blocks, dropped_blocks, dead_ends_pruned, tokens_pruned, guardrail_triggered, pack_ms, "
+            "fallback_passthrough) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, _now(ts), prefix_hash[:12], int(prefix_stable), int(repacked), int(prefix_tokens), int(suffix_tokens),
+             int(budget_tokens), int(selected_blocks), int(dropped_blocks), int(dead_ends_pruned), int(tokens_pruned),
+             int(guardrail_triggered), pack_ms, int(fallback_passthrough)),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def record_retrieval_event(
+        self, session_id: str, *, query_preview: str = "", mode: str = "hybrid", hits_count: int = 0,
+        top_score: float | None = None, latency_ms: float | None = None, top_sources: Sequence[Mapping[str, Any]] = (),
+        ts: float | None = None,
+    ) -> int:
+        """One row per memory retrieval (prefetch or ``cache_memory_search``); ``top_sources`` = [{source, score}]."""
+        cursor = self._write(
+            "INSERT INTO retrieval_events(session_id, ts, query_preview, mode, hits_count, top_score, latency_ms, top_sources_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, _now(ts), " ".join((query_preview or "").split())[:120], mode, int(hits_count),
+             None if top_score is None else float(top_score), latency_ms, json.dumps(list(top_sources), default=str)),
+        )
+        return int(cursor.lastrowid or 0)
+
+    def pack_event_rows(self, session_id: str | None = None, *, limit: int = 200) -> list[sqlite3.Row]:
+        if session_id is None:
+            return self._read("SELECT * FROM pack_events ORDER BY id DESC LIMIT ?", (int(limit),))
+        return self._read("SELECT * FROM pack_events WHERE session_id = ? ORDER BY id DESC LIMIT ?", (session_id, int(limit)))
+
+    def retrieval_event_rows(self, session_id: str | None = None, *, limit: int = 200) -> list[sqlite3.Row]:
+        if session_id is None:
+            return self._read("SELECT * FROM retrieval_events ORDER BY id DESC LIMIT ?", (int(limit),))
+        return self._read("SELECT * FROM retrieval_events WHERE session_id = ? ORDER BY id DESC LIMIT ?", (session_id, int(limit)))
 
     # -- compactions ----------------------------------------------------------------------
 

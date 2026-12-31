@@ -126,6 +126,8 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
         self._packs = 0
         self._interventions = 0
         self._layout: dict[str, str] = {}  # block_id -> stub text, remembered between repacks (cache stability)
+        self._last_prefix_hash: str | None = None  # Zone A fingerprint of the previous select_context call
+        self._frame: dict[str, Any] = {}  # observability facts of the current select_context call
         self._last_pack: dict[str, Any] | None = None
         self._last_decision: GuardrailDecision | None = None
         self._last_error: str | None = None
@@ -220,16 +222,40 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
     # -- packing -----------------------------------------------------------------------------------
 
     def select_context(self, request_messages, *, conversation_messages=None, incoming_message=None, budget_tokens: int = 0, **kwargs):
-        """Pack the request (Zone A unchanged, Zone B pruned/packed) or return ``None`` (byte-identical)."""
+        """Pack the request (Zone A unchanged, Zone B pruned/packed) or return ``None`` (byte-identical).
+
+        Every call — including untouched and fallback ones — writes one ``pack_events`` telemetry row
+        (fail-safe: observability never breaks the turn).
+        """
         super().select_context(request_messages, conversation_messages=conversation_messages,
                                incoming_message=incoming_message, budget_tokens=budget_tokens)
         started = time.perf_counter()
+        self._frame = {"prefix_hash": self._prefix.fingerprint or "", "prefix_stable": True, "repacked": False,
+                       "prefix_tokens": 0, "suffix_tokens": 0, "budget_tokens": 0, "selected_blocks": 0, "dropped_blocks": 0,
+                       "dead_ends_pruned": 0, "tokens_pruned": 0, "guardrail_triggered": False, "fallback_passthrough": False}
         try:
-            return self._pack(request_messages, budget_tokens, started)
+            result = self._pack(request_messages, budget_tokens, started)
         except Exception as exc:
             self._last_error = repr(exc)
+            self._frame["fallback_passthrough"] = True
             logger.warning("cache-aware-context: select_context failed; using the unmodified request (%s)", exc)
-            return None
+            result = None
+        self._log_pack_event(started)
+        return result
+
+    def _log_pack_event(self, started: float) -> None:
+        frame = dict(self._frame)
+        pack_ms = (time.perf_counter() - started) * 1000.0
+        try:
+            self.store.record_pack_event(
+                self.__dict__.get("_session_id") or "(unknown)", prefix_hash=frame["prefix_hash"], prefix_stable=frame["prefix_stable"],
+                repacked=frame["repacked"], prefix_tokens=frame["prefix_tokens"], suffix_tokens=frame["suffix_tokens"],
+                budget_tokens=frame["budget_tokens"], selected_blocks=frame["selected_blocks"], dropped_blocks=frame["dropped_blocks"],
+                dead_ends_pruned=frame["dead_ends_pruned"], tokens_pruned=frame["tokens_pruned"],
+                guardrail_triggered=frame["guardrail_triggered"], pack_ms=pack_ms, fallback_passthrough=frame["fallback_passthrough"],
+            )
+        except Exception as exc:
+            logger.debug("cache-aware-context: pack event telemetry failed: %s", exc)
 
     def _budget(self, budget_tokens: int) -> int:
         """Dynamic-zone budget = compressor threshold of the model window minus a completion reserve; 0 = unknown."""
@@ -259,18 +285,27 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
 
     def _pack(self, request_messages, budget_tokens: int, started: float):
         if not isinstance(request_messages, list) or not request_messages or not all(isinstance(m, Mapping) for m in request_messages):
+            self._frame["fallback_passthrough"] = True  # nothing to pack: request passes through untouched
             return None
         with self._lock:
             fingerprint = self._sync_prefix(request_messages)
+            self._frame.update(prefix_hash=fingerprint, prefix_stable=(self._last_prefix_hash in (None, fingerprint)))
+            self._last_prefix_hash = fingerprint
             prefix_len = len(self._prefix.blocks)
             dynamic = list(enumerate(request_messages))[prefix_len:]
             if not dynamic:
+                self._frame.update(prefix_tokens=sum(_message_cost(request_messages[i]) for i in range(prefix_len)))
                 return None
+            lessons_before = len(self._dag.lessons)
             self._feed_dag(dynamic)
+            new_lessons = self._dag.lessons[lessons_before:]
+            self._frame.update(dead_ends_pruned=len(new_lessons), tokens_pruned=sum(l.tokens_saved for l in new_lessons))
             pruned_call_ids, lesson_text_for = self._pruned_plan()
             decision = self._evaluate_guardrail()
             self._last_decision = decision
+            self._frame["guardrail_triggered"] = decision.triggered
             budget = self._budget(budget_tokens)
+            self._frame["budget_tokens"] = budget
 
             # --- Zone B candidate blocks (same objects; stubbing happens in place) ---------------------
             n = len(dynamic)
@@ -290,6 +325,8 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
             prefix_tokens = sum(_message_cost(request_messages[i]) for i in range(prefix_len))
             dynamic_tokens = sum(b.token_cost for b in blocks)
             retrieved_tokens = sum(b.token_cost for b in retrieved)
+            self._frame["prefix_tokens"] = prefix_tokens
+            self._frame["selected_blocks"] = len(blocks) + len(retrieved)
 
             selection = None
             dropped_ids: set[str] = set()
@@ -311,6 +348,7 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
                 layout_changed = new_layout != self._layout
                 self._layout = new_layout
                 dropped_ids = set(self._layout)
+                self._frame.update(repacked=layout_changed, dropped_blocks=len(self._layout))
                 spare = budget - prefix_tokens - sum(STUB_COST if b.block_id in dropped_ids else b.token_cost for b in blocks) - retrieved_tokens
                 picked_retrieved = []
                 for block in retrieved:
@@ -348,8 +386,10 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
             if decision.triggered:
                 place({"role": "system", "content": decision.message})
             if not changed:
+                self._frame["suffix_tokens"] = dynamic_tokens + retrieved_tokens
                 return None
             latency_ms = (time.perf_counter() - started) * 1000.0
+            self._frame.update(suffix_tokens=sum(_message_cost(m) for m in output[prefix_len:]), selected_blocks=len(output) - prefix_len)
             if layout_changed or pruned_call_ids or picked_retrieved or decision.triggered or self._packs == 0:
                 self._record(fingerprint, prefix_tokens, sum(_message_cost(m) for m in output[prefix_len:]), budget,
                              len(output) - prefix_len, len(self._layout),
@@ -395,6 +435,7 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
         super().on_session_reset()
         with self._lock:
             self._prefix.reset()
+            self._last_prefix_hash = None
             self._reset_dag()
 
     def get_status(self) -> dict[str, Any]:

@@ -19,12 +19,15 @@ import json
 import logging
 import re
 import threading
+import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from ..retrieval.chunker import Chunk, Chunker
 from ..retrieval.embedder import Embedder, embedder_from_env
-from ..retrieval.hybrid import HybridEngine, default_memory_db_path
+from ..retrieval.hybrid import HybridEngine, SearchHit, default_memory_db_path
+from ..telemetry.store import TelemetryStore
 
 logger = logging.getLogger("cache_aware_context.memory_provider")
 
@@ -169,7 +172,8 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         self._writes = False
         self._last_recall = None
         self._seen_turns: set[str] = set()
-        self.counters = {"turns_indexed": 0, "turns_skipped": 0, "compressed_indexed": 0, "prefetches": 0, "prefetch_hits": 0}
+        self._telemetry: TelemetryStore | None = None  # observability only (retrieval_events), opened lazily
+        self.counters = {"turns_indexed": 0, "turns_skipped": 0, "compressed_indexed": 0, "prefetches": 0, "prefetch_hits": 0, "retrieval_events": 0}
 
     # -- identity / availability ---------------------------------------------------------------
 
@@ -232,6 +236,12 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
 
     def shutdown(self) -> None:
         with self._lock:
+            if self._telemetry is not None:
+                try:
+                    self._telemetry.close()
+                except Exception as exc:  # observability only
+                    logger.debug("cache-aware-memory: telemetry close failed: %s", exc)
+                self._telemetry = None
             if self._engine is not None:
                 self._engine.save()
                 self._engine.close()
@@ -277,7 +287,9 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
             if tool_name == SEARCH_TOOL:
                 query = str(args.get("query", "")).strip()
                 k = max(1, min(int(args.get("k") or 5), 20))
+                started = time.perf_counter()
                 hits = self.search(query, k)
+                self._log_retrieval(query, "hybrid", hits, started)
                 return json.dumps({"success": True, "query": query, "count": len(hits), "results": [
                     {"path": h.chunk.path, "lines": [h.chunk.start_line, h.chunk.end_line], "score": round(h.score, 6),
                      "ranks": h.ranks, "text": _excerpt(h.chunk.text, 600)} for h in hits]})
@@ -303,7 +315,9 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         """Formatted recall context for the upcoming turn; "" for trivial prompts or nothing found."""
         if is_trivial_prompt(query):
             return ""
+        started = time.perf_counter()
         hits = self.search(query, PREFETCH_HITS)
+        self._log_retrieval(query, "hybrid", hits, started)
         with self._lock:
             self.counters["prefetches"] += 1
             self.counters["prefetch_hits"] += len(hits)
@@ -376,6 +390,24 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 indexed += 1
             self.counters["compressed_indexed"] += indexed
         return ""
+
+    # -- observability -----------------------------------------------------------------------------
+
+    def _log_retrieval(self, query: str, mode: str, hits: Sequence[SearchHit], started: float) -> None:
+        """One ``retrieval_events`` row per retrieval; fail-safe (never raises into the host)."""
+        try:
+            with self._lock:
+                if self._telemetry is None:
+                    self._telemetry = TelemetryStore()  # default telemetry DB (CACHE_AWARE_CONTEXT_DB)
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                self._telemetry.record_retrieval_event(
+                    self._session_id or "(unknown)", query_preview=query, mode=mode, hits_count=len(hits),
+                    top_score=hits[0].score if hits else None, latency_ms=latency_ms,
+                    top_sources=[{"source": h.chunk.path.split("/", 1)[0], "score": round(h.score, 6)} for h in hits[:5]],
+                )
+                self.counters["retrieval_events"] += 1
+        except Exception as exc:
+            logger.debug("cache-aware-memory: retrieval event telemetry failed: %s", exc)
 
     # -- diagnostics -------------------------------------------------------------------------------
 

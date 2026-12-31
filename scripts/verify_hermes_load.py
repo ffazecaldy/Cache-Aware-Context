@@ -193,6 +193,13 @@ def exercise_engine(ce, checks: Checks, name: str, target: Path, tmp: Path, Cont
             conn.close()
             checks.check("context_packs + guardrail_interventions rows", len(packs) == 1 and packs[0][0] == "dag" and packs[0][1] == "consecutive_run" and len(guards) == 1 and guards[0][0] == "consecutive_run", str(packs))
             checks.check("second pass over the packed request: None (byte-identical)", engine.select_context(out, budget_tokens=200_000) is None)
+            conn = sqlite3.connect(db)
+            events = conn.execute("SELECT prefix_hash, prefix_stable, fallback_passthrough, dead_ends_pruned, guardrail_triggered, suffix_tokens FROM pack_events ORDER BY id").fetchall()
+            conn.close()
+            # pack_events: one row per select_context call — the packed one, then the untouched second pass
+            checks.check("pack_events: one row per call with observability fields", len(events) == 2 and events[0][0] == events[1][0] and len(events[0][0]) == 12
+                         and events[0][1] == 1 and events[0][2] == 0 and events[0][3] == 1 and events[0][4] == 1 and events[0][5] > 0 and events[1][3] == 0,
+                         str([tuple(e) for e in events]))
         checks.check("malformed input -> None (fail-safe)", engine.select_context(None) is None and engine.select_context([1, 2]) is None and engine.select_context("x") is None)
     engine.update_from_response(USAGE)
     checks.check("update_from_response delegated to stock", stock.updates == 1 and engine.last_prompt_tokens == 1234)
@@ -348,6 +355,11 @@ def main() -> int:
         vectors = conn.execute("SELECT COUNT(*) FROM vectors").fetchone()[0]
         conn.close()
         checks.check("memory.db rows (chunks by source = vectors)", by_source == {"turn": 9, "compressed": 2, "note": 1} and vectors == 12, f"{by_source} vectors={vectors}")
+        conn = sqlite3.connect(Path(os.environ["CACHE_AWARE_CONTEXT_DB"]))
+        retrieval_events = conn.execute("SELECT mode, hits_count, top_sources_json FROM retrieval_events ORDER BY id").fetchall()
+        conn.close()
+        checks.check("retrieval_events: one row per prefetch / cache_memory_search", len(retrieval_events) == 2 and all(r[0] == "hybrid" for r in retrieval_events)
+                     and retrieval_events[0][1] == 3 and retrieval_events[1][1] >= 1 and json.loads(retrieval_events[0][2])[0]["source"] == "turns", str(retrieval_events))
 
         print("\n== 4. general plugin scanner (all plugins) ==")
         try:

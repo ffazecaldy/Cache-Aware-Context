@@ -15,8 +15,8 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-231%20passed-2da44f?labelColor=1c2333)](tests/)
-[![Real loader](https://img.shields.io/badge/Hermes%20loader-89%2F89%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
+[![Tests](https://img.shields.io/badge/pytest-247%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
 
@@ -127,6 +127,16 @@ Benchmark on 40 simulated coding/debug sessions (1,311 turns, exact-prefix cache
 Plus 17 dead-end branches collapsed (46k tokens of traceback evicted) and 100 % guardrail precision / recall
 on injected tool-call loops.
 
+## Live observability HUD
+
+`cache-aware-context dashboard --open` serves a single-file dark HUD on **127.0.0.1 only** (stdlib HTTP server,
+SQLite opened read-only, Server-Sent Events that push only when the DBs change). Every `select_context()` call is
+logged as a `pack_events` row and every memory prefetch / search as a `retrieval_events` row — so the KPI cards are
+the **real** numbers from your GLM sessions: cache hit %, tokens saved, cost vs naive (cached reads priced at 1/5.4),
+pack latency p50/p95, dead-ends pruned, guardrail alerts, the Zone A / Zone B budget bar and three live feeds
+(API calls · context packing & DAG · hybrid memory). If nothing is recorded yet, the HUD shows the exact two
+commands to activate the engine and restart the gateway.
+
 ## Quick start
 
 ```bash
@@ -144,9 +154,11 @@ hermes config set context.engine cache-aware-context      # unified engine (tele
 hermes config set memory.provider cache-aware-memory       # Phase 2 hybrid memory (optional)
 hermes gateway restart                                      # Desktop app: restart the app instead
 
-# 3) use Hermes normally, then read the baseline / query the memory
+# 3) use Hermes normally, then read the baseline / query the memory / watch it live
 .venv/Scripts/python.exe -m cache_aware_context report          # telemetry table
 .venv/Scripts/python.exe -m cache_aware_context search "..."    # what the provider indexed
+.venv/Scripts/python.exe -m cache_aware_context dashboard --open   # live local HUD → http://127.0.0.1:8765 (loopback only)
+.venv/Scripts/python.exe -m cache_aware_context watch            # compact summary refreshed in the terminal
 
 # revert any time
 hermes config set context.engine compressor
@@ -174,14 +186,14 @@ hermes config set memory.provider builtin
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 231 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 247 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --sessions 40
-# end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 89/89 checks
+# end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 91/91 checks
 "<hermes runtime python>" scripts/verify_hermes_load.py --hermes-src "<path-to-hermes-agent>"
 ```
 
-Layout: `src/cache_aware_context/{telemetry,retrieval,packer,plugin,hermes_plugin}` · `tests/` · `benchmarks/` · `docs/` · `scripts/`.
+Layout: `src/cache_aware_context/{telemetry,retrieval,packer,dashboard,plugin,hermes_plugin}` · `tests/` · `benchmarks/` · `docs/` · `scripts/`.
 
 ## License
 

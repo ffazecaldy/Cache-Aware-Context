@@ -80,12 +80,14 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dep
 .venv/Scripts/python.exe -m cache_aware_context report [--json] [--limit N]
 .venv/Scripts/python.exe -m cache_aware_context index <path> [--include py,md] [--exclude tests,*.pb]
 .venv/Scripts/python.exe -m cache_aware_context search "<query>" [--k 10] [--mode hybrid|bm25|vector] [--json]
+.venv/Scripts/python.exe -m cache_aware_context dashboard [--port 8765] [--open]   # live HUD, 127.0.0.1 only
+.venv/Scripts/python.exe -m cache_aware_context watch [--interval 1.5] [--once]     # compact terminal summary
 
 # benchmarks (Hermes runtime recommended: Python 3.14.9 / numpy 2.5.5)
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000 --out docs/BENCHMARKS_PHASE2.md
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --out docs/BENCHMARKS_PHASE3.md
 
-# end-to-end check through the REAL Hermes loaders (read-only on Hermes; temp HERMES_HOME): 89/89 checks
+# end-to-end check through the REAL Hermes loaders (read-only on Hermes; temp HERMES_HOME): 91/91 checks
 "<HERMES runtime python>" scripts/verify_hermes_load.py --hermes-src "<path-to-hermes-agent>"
 ```
 

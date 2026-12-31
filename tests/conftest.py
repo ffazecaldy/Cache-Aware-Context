@@ -186,6 +186,14 @@ class FakeHost:
         return self._stock
 
 
+@pytest.fixture(autouse=True)
+def _isolate_runtime_dbs(tmp_path, monkeypatch):
+    """Never touch the real telemetry / memory DBs from tests: every test gets temp paths for both."""
+    monkeypatch.setenv("CACHE_AWARE_CONTEXT_DB", str(tmp_path / "telemetry.db"))
+    monkeypatch.setenv("CACHE_AWARE_MEMORY_DB", str(tmp_path / "memory.db"))
+    monkeypatch.delenv("CACHE_AWARE_EMBED_URL", raising=False)
+
+
 @pytest.fixture
 def store(tmp_path) -> TelemetryStore:
     s = TelemetryStore(tmp_path / "telemetry.db")
