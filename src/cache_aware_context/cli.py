@@ -5,7 +5,8 @@
     search     hybrid query (``--mode bm25|vector|hybrid``, ``--json``)
     dashboard  live local web HUD on 127.0.0.1 (read-only DBs, Server-Sent Events; ``--open`` launches the browser)
     watch      compact terminal summary refreshed in place (``--once`` for a single frame)
-    install-shortcut  Windows: Desktop shortcut that starts the HUD with no console window
+    install-shortcut  Windows: Desktop shortcut that starts the HUD with no console window (app icon when built)
+    build-icon  Windows: multi-size app-icon.ico (256/64/48/32/16) from docs/assets/app-icon.png, stdlib only
     deploy     install the plugins into $HERMES_HOME/plugins and print how to enable them
     path       print the telemetry DB location
 """
@@ -77,6 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_shortcut = sub.add_parser("install-shortcut", help="Windows: create a Desktop shortcut that opens the HUD with no console window")
     p_shortcut.add_argument("--port", type=int, default=8765, help="HUD port the shortcut opens (default 8765)")
     p_shortcut.add_argument("--desktop", help="shortcut folder (default: the Windows Desktop folder)")
+
+    p_icon = sub.add_parser("build-icon", help="Windows: build the multi-size app-icon.ico (256/64/48/32/16) from docs/assets/app-icon.png")
+    p_icon.add_argument("--source", help="source PNG (default: <repo>/docs/assets/app-icon.png)")
+    p_icon.add_argument("--out", help="output ICO (default: <repo>/docs/assets/app-icon.ico)")
 
     p_path = sub.add_parser("path", help="print the telemetry DB path")
     p_path.add_argument("--db", help="telemetry DB path (default: the platform default)")
@@ -250,8 +255,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path,
-                "dashboard": cmd_dashboard, "watch": cmd_watch, "install-shortcut": cmd_install_shortcut}
+                "dashboard": cmd_dashboard, "watch": cmd_watch, "install-shortcut": cmd_install_shortcut, "build-icon": cmd_build_icon}
     return int(handlers[args.command](args) or 0)
+
+
+def cmd_build_icon(args: argparse.Namespace) -> int:
+    """Build the multi-size .ico from the app PNG (Windows GDI+ resize + stdlib ICO packing)."""
+    from pathlib import Path
+
+    from .icons import IconBuildError, build_ico
+    repo_root = Path.cwd()
+    source = Path(args.source) if args.source else repo_root / "docs" / "assets" / "app-icon.png"
+    target = Path(args.out) if args.out else repo_root / "docs" / "assets" / "app-icon.ico"
+    try:
+        report = build_ico(source, target)
+    except (IconBuildError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    frames = ", ".join(f"{size}px {size_bytes / 1024:.1f} KB" for size, size_bytes in report["frames"].items())
+    print(f"Icon ready: {report['target']}  ({report['bytes'] / 1024:.1f} KB)  frames: {frames}")
+    return 0
 
 
 def cmd_install_shortcut(args: argparse.Namespace) -> int:

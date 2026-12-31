@@ -193,6 +193,16 @@ separate, optional component for Phase 4 if the steering message proves insuffic
   two keys shown). `POST /api/shutdown` stops SSE loops and the accept loop, then releases the port. Single instance: before
   binding, `GET /api/health` is probed — our HUD → open the browser and exit 0; a foreign process → error, exit 1. Launched
   without a console (`pythonw.exe`), startup errors go to `%LOCALAPPDATA%\cache-aware-context\hud.log`.
+- **Dynamic stream**: `/api/stream?interval=<s>` (clamped server-side to [0.5, 10]) re-probes *both* DBs every tick
+  (`PRAGMA data_version` + row counts), so a DB created or migrated while the HUD runs shows up without a restart; each
+  snapshot carries the live `control` status (engine, provider, chunk count). The UI adds a `synced Ns ago` ticker, a
+  `1s/2s/5s/Pause` cadence selector, a dynamic tab title (`94.2% · LOCKED · Cache-Aware HUD`, `STOPPED · …` after Power Off)
+  and an emerald flash when new API calls / pack events arrive.
+- **Read-only search + assets**: `GET /api/memory/search?q=&mode=hybrid|bm25|vector&k=` (k ≤ 25, q ≤ 500 chars) runs the real
+  `HybridEngine(read_only=True)` over `memory.db` (same scoring as the provider, cached per process and reloaded on
+  `data_version`; a missing DB is never created). `GET /favicon.ico` and `GET /assets/app-icon.png` serve only the
+  allowlisted files under `docs/assets/` (no path traversal). `build-icon` (`icons.py`) resizes the PNG with Windows GDI+
+  via PowerShell and packs the 256/64/48/32/16 PNG frames into the ICO with stdlib `struct`.
 - `cache-aware-context install-shortcut` (`launcher.py`) — Windows Desktop shortcut via PowerShell `WScript.Shell` COM; every
   path travels through environment variables, nothing machine-specific in source. `.lnk` files are git-ignored.
 

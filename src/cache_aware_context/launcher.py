@@ -73,14 +73,20 @@ def shortcut_arguments(*, port: int = 8765) -> str:
     return f"-m cache_aware_context dashboard --open --port {int(port)}"
 
 
-def shortcut_environment(lnk: Path, target: Path, arguments: str, working_dir: Path) -> dict[str, str]:
+def shortcut_icon(repo_root: str | Path, target: Path) -> str:
+    """``<repo>\\docs\\assets\\app-icon.ico,0`` when the app icon exists (``build-icon``), else the interpreter's own icon."""
+    icon = Path(repo_root).resolve() / "docs" / "assets" / "app-icon.ico"
+    return f"{icon},0" if icon.is_file() else f"{Path(target).resolve()},0"
+
+
+def shortcut_environment(lnk: Path, target: Path, arguments: str, working_dir: Path, *, icon: str | None = None) -> dict[str, str]:
     return {
         **os.environ,
         "CAC_HUD_LNK": str(lnk),
         "CAC_HUD_TARGET": str(target),
         "CAC_HUD_ARGS": arguments,
         "CAC_HUD_WORKDIR": str(working_dir),
-        "CAC_HUD_ICON": f"{target},0",
+        "CAC_HUD_ICON": icon or f"{target},0",
         "CAC_HUD_DESC": SHORTCUT_DESCRIPTION,
     }
 
@@ -101,7 +107,7 @@ def install_shortcut(*, port: int = 8765, desktop: str | Path | None = None, rep
     try:
         proc = run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", SHORTCUT_SCRIPT], shell=False,
                    capture_output=True, text=True, timeout=POWERSHELL_TIMEOUT_S,
-                   env=shortcut_environment(lnk, Path(target), shortcut_arguments(port=port), root))
+                   env=shortcut_environment(lnk, Path(target), shortcut_arguments(port=port), root, icon=shortcut_icon(root, Path(target))))
     except (OSError, subprocess.SubprocessError) as exc:
         raise ShortcutError(f"PowerShell shortcut creation failed: {exc}") from exc
     if proc.returncode != 0 or not lnk.exists():

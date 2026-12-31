@@ -4,13 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="hud-token" content="{{HUD_TOKEN}}">
-<title>Cache-Aware Context — live HUD</title>
+<title>Cache-Aware HUD</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   :root { --bg:#0D1117; --panel:#161B22; --border:#30363D; --text:#E6EDF3; --muted:#8B949E; --green:#10B981; --amber:#F59E0B; --violet:#8B5CF6; --red:#EF4444; --blue:#38BDF8; }
   * { box-sizing:border-box; }
   html, body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
   header.bar { display:flex; align-items:center; flex-wrap:wrap; gap:14px; padding:12px 20px; border-bottom:1px solid var(--border); background:var(--panel); position:sticky; top:0; z-index:5; }
-  .brand { font-weight:700; letter-spacing:.08em; font-size:13px; }
+  .brand { font-weight:700; letter-spacing:.08em; font-size:13px; display:flex; align-items:center; gap:8px; }
+  .brand img { width:24px; height:24px; display:block; border-radius:5px; }
   .brand small { color:var(--muted); font-weight:500; margin-left:8px; letter-spacing:0; }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
   .dot.ok { background:var(--green); } .dot.bad { background:var(--red); }
@@ -76,19 +78,43 @@
   .overlay { position:fixed; inset:0; background:rgba(13,17,23,.96); display:flex; align-items:center; justify-content:center; z-index:70; text-align:center; }
   .overlay h2 { margin:0 0 8px; color:var(--green); } .overlay p { color:var(--muted); }
   footer { color:var(--muted); font-size:11px; padding:0 20px 24px; }
+  kbd { font:11px ui-monospace, Consolas, monospace; border:1px solid var(--border); border-radius:4px; padding:0 5px; color:var(--text); background:#0D1117; }
+  .explorer { padding:10px 8px 12px; border-bottom:1px solid var(--border); }
+  .searchbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .searchbar input { flex:1 1 260px; background:#0D1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; font-size:13px; }
+  .searchbar input:focus-visible, .btn:focus-visible, select:focus-visible, .tabs button:focus-visible { outline:2px solid var(--blue); outline-offset:1px; }
+  .modes { display:flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .modes button { background:transparent; color:var(--muted); border:0; padding:6px 10px; font-size:12px; cursor:pointer; }
+  .modes button.active { background:rgba(139,92,246,.18); color:var(--text); }
+  .results { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:8px; margin-top:10px; }
+  .results .empty { color:var(--muted); font-size:12px; padding:14px 6px; grid-column:1 / -1; }
+  .result { background:#0D1117; border:1px solid var(--border); border-radius:8px; padding:9px 11px; font-size:12px; }
+  .result .where { display:flex; justify-content:space-between; gap:8px; color:var(--muted); font:11px ui-monospace, Consolas, monospace; margin-bottom:4px; }
+  .result .where b { color:var(--violet); font-weight:600; }
+  .result .text { color:var(--text); opacity:.9; overflow-wrap:anywhere; margin:4px 0 6px; }
+  .bars { display:flex; flex-direction:column; gap:3px; }
+  .bar { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
+  .bar span.track { flex:1; height:5px; background:#21262D; border-radius:3px; overflow:hidden; }
+  .bar span.fill { display:block; height:100%; border-radius:3px; }
+  .bar.bm25 span.fill { background:var(--blue); } .bar.vector span.fill { background:var(--violet); }
+  @keyframes flashIn { 0% { box-shadow:inset 0 0 0 2px rgba(16,185,129,.55); background:rgba(16,185,129,.10); } 100% { box-shadow:inset 0 0 0 2px rgba(16,185,129,0); background:transparent; } }
+  .flash { animation:flashIn 1.2s ease-out; }
+  @media (prefers-reduced-motion: reduce) { .flash { animation:none; } .stack span { transition:none; } }
   .hidden { display:none !important; }
 </style>
 </head>
 <body>
 <header class="bar">
-  <div class="brand">CACHE-AWARE CONTEXT <small>live HUD</small></div>
+  <div class="brand"><img src="/assets/app-icon.png" width="24" height="24" alt="">CACHE-AWARE CONTEXT <small>live HUD</small></div>
   <div><span id="conn" class="dot"></span><span id="connText" class="muted">connecting…</span></div>
+  <span id="synced" class="muted"></span>
+  <select id="cadence" title="refresh cadence"><option value="1">1s</option><option value="2">2s</option><option value="5">5s</option><option value="pause">Pause</option></select>
   <select id="session" title="session filter"><option value="">All sessions</option></select>
   <div id="engine" class="eng pass">NO DATA</div>
   <code id="prefix" class="hash">—</code>
-  <span id="updated" class="muted"></span>
   <span style="flex:1"></span>
-  <button id="maskBtn" class="btn" title="Anonymise session ids and paths for clean screenshots">Mask IDs</button>
+  <button id="copyBtn" class="btn" title="Copy an anonymized Markdown KPI report">Copy Report</button>
+  <button id="maskBtn" class="btn" title="Anonymise session ids and paths for clean screenshots (M)">Mask IDs</button>
   <button id="powerBtn" class="btn danger" title="Stop the HUD server">Power Off</button>
 </header>
 <main>
@@ -111,7 +137,7 @@ hermes gateway restart</pre>
   <section class="kpis">
     <div class="card"><div class="label">Cache hit</div><div class="value green" id="kHit">—</div><div class="sub" id="kHitSub">cached / prompt tokens</div></div>
     <div class="card"><div class="label">Tokens saved (cached)</div><div class="value green" id="kSaved">—</div><div class="sub" id="kSavedSub">across N API calls</div></div>
-    <div class="card"><div class="label">Cost vs naive</div><div class="value" id="kCost">—</div><div class="sub" id="kCostSub">cached reads priced at 1/5.4</div></div>
+    <div class="card"><div class="label">Cost vs naive</div><div class="value" id="kCost">—</div><div class="sub" id="kCostSub">cached reads priced at 1/5.4</div><div class="sub muted" id="kCostUsd">est. @ GLM-5.4 rates</div></div>
     <div class="card"><div class="label">Pack latency p50 / p95</div><div class="value violet" id="kPack">—</div><div class="sub" id="kPackSub">select_context()</div></div>
     <div class="card"><div class="label">Dead-ends pruned</div><div class="value amber" id="kPruned">—</div><div class="sub" id="kPrunedSub">branches · tokens evicted</div></div>
     <div class="card"><div class="label">Loop guardrail alerts</div><div class="value amber" id="kGuard">—</div><div class="sub" id="kGuardSub">steering messages · loop warnings</div></div>
@@ -138,14 +164,22 @@ hermes gateway restart</pre>
       <button data-tab="pack">Context Packing &amp; DAG</button>
       <button data-tab="mem">Hybrid Memory</button>
     </div>
-    <div class="tables">
+    <div class="tables" id="tables">
       <table id="tApi"><thead><tr><th>#</th><th>time</th><th>session</th><th class="num">prompt</th><th class="num">cached</th><th class="num">uncached</th><th class="num">completion</th><th class="num">hit %</th><th class="num">latency</th><th></th></tr></thead><tbody></tbody></table>
       <table id="tPack" class="hidden"><thead><tr><th>time</th><th>session</th><th>prefix</th><th>status</th><th class="num">prefix tok</th><th class="num">suffix tok</th><th class="num">budget</th><th class="num">blocks sel/drop</th><th class="num">dead-ends</th><th class="num">tok pruned</th><th>guardrail</th><th class="num">pack ms</th></tr></thead><tbody></tbody></table>
+      <div id="explorer" class="explorer hidden">
+        <div class="searchbar">
+          <input id="memQuery" type="search" placeholder="Search the live hybrid memory index…  ( / )" maxlength="500" autocomplete="off" spellcheck="false">
+          <div class="modes" id="memModes"><button data-mode="hybrid" class="active" title="BM25 + int8 vector fused by Reciprocal Rank Fusion">Hybrid RRF</button><button data-mode="bm25">BM25</button><button data-mode="vector">Int8 Vector</button></div>
+          <span id="memMeta" class="muted"></span>
+        </div>
+        <div id="memResults" class="results"><div class="empty" id="memEmpty">Type a query to search the index (read-only, same scoring as the provider).</div></div>
+      </div>
       <table id="tMem" class="hidden"><thead><tr><th>time</th><th>session</th><th>query</th><th>mode</th><th class="num">hits</th><th class="num">top score</th><th class="num">latency</th><th>top sources</th></tr></thead><tbody></tbody></table>
     </div>
   </section>
 </main>
-<footer>bound to 127.0.0.1 · SQLite opened read-only · live via Server-Sent Events (push only on DB change, heartbeat every 15 s) · POST actions need the per-process token + loopback Host/Origin</footer>
+<footer>bound to 127.0.0.1 · SQLite opened read-only · live via Server-Sent Events (push only on DB change, heartbeat every 15 s) · POST actions need the per-process token + loopback Host/Origin · <kbd>1</kbd>–<kbd>3</kbd> tabs · <kbd>/</kbd> search · <kbd>M</kbd> mask · <kbd>P</kbd> pause</footer>
 <div id="toasts" class="toasts"></div>
 <div id="modal" class="modal hidden"><div class="box"><h3 id="modalTitle"></h3><p id="modalText"></p><div class="actions"><button id="modalCancel" class="btn">Cancel</button><button id="modalOk" class="btn danger">Confirm</button></div></div></div>
 <div id="stopped" class="overlay hidden"><div><h2>HUD Stopped — safe to close this tab</h2><p>Restart it with the Desktop shortcut or <code>cache-aware-context dashboard</code>.</p></div></div>
@@ -190,7 +224,7 @@ hermes gateway restart</pre>
     if (!response.ok) throw new Error((data && (data.error || data.stderr)) || ('HTTP ' + response.status));
     return data;
   }
-  function showStopped() { $('stopped').classList.remove('hidden'); setConn(false, 'stopped'); }
+  function showStopped() { $('stopped').classList.remove('hidden'); setConn(false, 'stopped'); if (es) { es.close(); es = null; } document.title = 'STOPPED · Cache-Aware HUD'; }
   function setConn(ok, text) { $('conn').className = 'dot ' + (ok ? 'ok' : 'bad'); $('connText').textContent = text; }
   function clear(tbl) { const tb = tbl.querySelector('tbody'); while (tb.firstChild) tb.removeChild(tb.firstChild); return tb; }
   function row(tb, cells, attrs) {
@@ -265,7 +299,10 @@ hermes gateway restart</pre>
   function render(snap) {
     latest = snap;
     const k = snap.kpis || {};
-    $('updated').textContent = 'updated ' + (snap.generated_at || '').replace('T', ' ');
+    markSynced();
+    detectNewRows(snap);
+    updateTitle(k);
+    if (snap.control) applyControl(snap.control);
     $('empty').classList.toggle('hidden', !k.empty_state);
     $('kHit').textContent = (k.cache_hit_pct || 0).toFixed(1) + ' %';
     $('kHitSub').textContent = fmtInt(k.cached_tokens) + ' cached / ' + fmtInt(k.prompt_tokens) + ' prompt tokens' + (k.cache_misses ? ' · ' + k.cache_misses + ' misses' : '');
@@ -274,6 +311,8 @@ hermes gateway restart</pre>
     $('kCost').textContent = (k.cost_saving_pct || 0).toFixed(1) + ' %';
     $('kCost').className = 'value ' + ((k.cost_saving_pct || 0) > 0 ? 'green' : '');
     $('kCostSub').textContent = 'engine ' + fmtInt(k.cost_engine) + ' vs naive ' + fmtInt(k.cost_naive) + ' (cached at 1/5.4)';
+    const usd = (v) => Number(v || 0).toFixed(4);
+    $('kCostUsd').textContent = 'est. @ GLM-5.4 rates: $' + usd(k.usd_engine) + ' vs $' + usd(k.usd_naive) + (Number(k.usd_saved) > 0 ? ' · saved $' + usd(k.usd_saved) : '');
     $('kPack').textContent = (k.pack_p50_ms === null ? '—' : fmtMs(k.pack_p50_ms)) + ' / ' + (k.pack_p95_ms === null ? '—' : fmtMs(k.pack_p95_ms));
     $('kPackSub').textContent = fmtInt(k.pack_events) + ' select_context calls';
     $('kPruned').textContent = fmtInt(k.dead_ends_tokens_pruned) + ' tok';
@@ -360,16 +399,17 @@ hermes gateway restart</pre>
   }
 
   // -- control center ---------------------------------------------------------------------------------
+  function applyControl(s) {
+    $('engineSel').value = s.context_engine || 'compressor';
+    $('memorySel').value = s.memory_provider || 'none';
+    $('controlStatus').textContent = 'config: ' + (s.context_engine || 'compressor') + ' · memory ' + (s.memory_provider || 'built-in') +
+      (s.hermes_cli ? '' : ' · hermes CLI not on PATH (controls disabled)') + ' · memory index ' + (s.memory && s.memory.exists ? fmtInt(s.memory.chunks) + ' chunks' : 'not built');
+    const disabled = !s.hermes_cli;
+    $('engineApply').disabled = disabled; $('memoryApply').disabled = disabled; $('restartBtn').disabled = disabled;
+  }
   async function loadControl() {
-    try {
-      const r = await fetch('/api/control/status'); const s = await r.json();
-      $('engineSel').value = s.context_engine || 'compressor';
-      $('memorySel').value = s.memory_provider || 'none';
-      $('controlStatus').textContent = 'config: ' + (s.context_engine || 'compressor') + ' · memory ' + (s.memory_provider || 'built-in') +
-        (s.hermes_cli ? '' : ' · hermes CLI not on PATH (controls disabled)') + ' · memory index ' + (s.memory.exists ? fmtInt(s.memory.chunks) + ' chunks' : 'not built');
-      const disabled = !s.hermes_cli;
-      $('engineApply').disabled = disabled; $('memoryApply').disabled = disabled; $('restartBtn').disabled = disabled;
-    } catch (err) { $('controlStatus').textContent = 'control: unavailable'; }
+    try { const r = await fetch('/api/control/status'); applyControl(await r.json()); }
+    catch (err) { $('controlStatus').textContent = 'control: unavailable'; }
   }
   $('engineApply').addEventListener('click', async () => {
     const value = $('engineSel').value;
@@ -400,27 +440,157 @@ hermes gateway restart</pre>
     try { localStorage.setItem('cac-hud-mask', masked ? '1' : '0'); } catch (_) {}
     $('maskBtn').classList.toggle('active', masked); $('maskBtn').textContent = masked ? 'Mask IDs: on' : 'Mask IDs';
     if (latest) render(latest);
+    if (!$('explorer').classList.contains('hidden') && $('memQuery').value.trim()) runSearch();  // re-render explorer paths masked/unmasked
   });
   $('maskBtn').classList.toggle('active', masked); $('maskBtn').textContent = masked ? 'Mask IDs: on' : 'Mask IDs';
 
-  // -- live connection -------------------------------------------------------------------------------
+  // -- live connection (cadence selector, synced ticker, pause, dynamic title) --------------------------
+  let es = null, paused = false, lastSync = null, lastApiId = null, lastPackId = null;
+  function markSynced() { lastSync = Date.now(); }
+  function updateSynced() {
+    if (!lastSync || paused) { $('synced').textContent = ''; return; }
+    const s = Math.max(0, Math.round((Date.now() - lastSync) / 1000));
+    $('synced').textContent = 'live · synced ' + s + 's ago';
+  }
+  setInterval(updateSynced, 1000);
+  function updateTitle(k) {
+    if (!$('stopped').classList.contains('hidden')) { document.title = 'STOPPED · Cache-Aware HUD'; return; }
+    const a = k.active || {};
+    const status = (a.engine_status === 'LOCKED PREFIX') ? 'LOCKED' : (a.engine_status === 'REPACKED' ? 'REPACKED' : 'PASS');
+    document.title = (k.api_calls ? (k.cache_hit_pct || 0).toFixed(1) + '% · ' + status + ' · ' : '') + 'Cache-Aware HUD';
+  }
+  function flash(el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+  function detectNewRows(snap) {
+    const api = (snap.telemetry.api_calls || [])[0], pack = (snap.telemetry.pack_events || [])[0];
+    const apiId = api ? api.id : null, packId = pack ? pack.id : null;
+    if (lastApiId !== null && apiId !== lastApiId) flash($('tables'));
+    if (lastPackId !== null && packId !== lastPackId) flash($('tables'));
+    lastApiId = apiId; lastPackId = packId;
+  }
+  function cadence() { return $('cadence').value; }
   function connect() {
-    let es;
-    try { es = new EventSource('/api/stream'); } catch (_) { setConn(false, 'SSE unavailable — polling'); poll(); return; }
+    if (es) { es.close(); es = null; }
+    paused = cadence() === 'pause';
+    if (paused) { setConn(true, 'paused'); updateSynced(); return; }
+    try { es = new EventSource('/api/stream?interval=' + encodeURIComponent(cadence())); } catch (_) { setConn(false, 'SSE unavailable — polling'); poll(); return; }
     es.addEventListener('snapshot', (ev) => { setConn(true, 'live'); try { render(JSON.parse(ev.data)); } catch (err) { console.error('render failed', err); } });
     es.addEventListener('shutdown', () => showStopped());
-    es.onerror = () => { if ($('stopped').classList.contains('hidden')) { setConn(false, 'reconnecting…'); es.close(); setTimeout(connect, 3000); } };
+    es.onerror = () => { if ($('stopped').classList.contains('hidden') && !paused) { setConn(false, 'reconnecting…'); es.close(); setTimeout(connect, 3000); } };
   }
+  function togglePause() { $('cadence').value = paused ? '1' : 'pause'; connect(); }
   function poll() { fetch('/api/snapshot').then(r => r.json()).then(render).catch(() => {}); setTimeout(poll, 2000); }
+  $('cadence').addEventListener('change', connect);
 
   for (const b of document.querySelectorAll('.tabs button')) {
-    b.addEventListener('click', () => {
-      tab = b.dataset.tab;
-      for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('active', x === b);
-      $('tApi').classList.toggle('hidden', tab !== 'api'); $('tPack').classList.toggle('hidden', tab !== 'pack'); $('tMem').classList.toggle('hidden', tab !== 'mem');
-    });
+    b.addEventListener('click', () => setTab(b.dataset.tab));
+  }
+  function setTab(name) {
+    tab = name;
+    for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('active', x.dataset.tab === name);
+    $('tApi').classList.toggle('hidden', tab !== 'api'); $('tPack').classList.toggle('hidden', tab !== 'pack'); $('tMem').classList.toggle('hidden', tab !== 'mem');
+    $('explorer').classList.toggle('hidden', tab !== 'mem');
   }
   $('session').addEventListener('change', () => { if (latest) render(latest); });
+
+  // -- Live Index Search (read-only hybrid memory explorer) ------------------------------------------
+  let memMode = 'hybrid', memTimer = null, memSeq = 0;
+  for (const b of document.querySelectorAll('#memModes button')) b.addEventListener('click', () => {
+    memMode = b.dataset.mode;
+    for (const x of document.querySelectorAll('#memModes button')) x.classList.toggle('active', x === b);
+    runSearch();
+  });
+  $('memQuery').addEventListener('input', () => { clearTimeout(memTimer); memTimer = setTimeout(runSearch, 250); });
+  $('memQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(memTimer); runSearch(); } });
+  function bar(label, cls, fraction) {
+    const wrap = document.createElement('div'); wrap.className = 'bar ' + cls;
+    const name = document.createElement('span'); name.textContent = label;
+    const track = document.createElement('span'); track.className = 'track';
+    const fill = document.createElement('span'); fill.className = 'fill'; fill.style.width = Math.round(100 * Math.max(0, Math.min(1, fraction))) + '%';
+    const pct = document.createElement('span'); pct.textContent = Math.round(100 * fraction) + '%';
+    track.appendChild(fill); wrap.appendChild(name); wrap.appendChild(track); wrap.appendChild(pct);
+    return wrap;
+  }
+  function renderResults(res) {
+    const box = $('memResults');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    $('memMeta').textContent = res && res.exists ? (fmtInt(res.chunks) + ' chunks · ' + fmtMs(res.latency_ms) + ' · ' + res.mode + ' · k=' + res.k) : '';
+    if (!res || !res.exists || !res.results || !res.results.length) {
+      const e = document.createElement('div'); e.className = 'empty';
+      e.textContent = res && res.note ? res.note : (res && res.exists ? (res.query ? 'No hits for "' + res.query + '" in ' + res.mode + ' mode.' : 'Type a query to search the index (read-only, same scoring as the provider).') : 'memory.db is empty — Run: cache-aware-context index <path>');
+      box.appendChild(e); return;
+    }
+    res.results.forEach((r, i) => {
+      const card = document.createElement('div'); card.className = 'result';
+      const where = document.createElement('div'); where.className = 'where';
+      const left = document.createElement('b'); left.textContent = (i + 1) + '. ' + pathLabel(r.path) + ':' + r.start_line + '-' + r.end_line + (r.heading ? ' · ' + r.heading : '');
+      const score = document.createElement('span'); score.textContent = r.score.toFixed(4);
+      where.appendChild(left); where.appendChild(score); card.appendChild(where);
+      const text = document.createElement('div'); text.className = 'text'; text.textContent = r.text; card.appendChild(text);
+      const bars = document.createElement('div'); bars.className = 'bars';
+      const entries = Object.keys(r.breakdown || {});
+      if (entries.length) entries.forEach(name => bars.appendChild(bar(name + (r.ranks && r.ranks[name] ? ' #' + r.ranks[name] : ''), name, r.breakdown[name])));
+      else bars.appendChild(bar(res.mode, res.mode === 'bm25' ? 'bm25' : 'vector', i === 0 ? 1 : r.score / res.results[0].score));
+      card.appendChild(bars); box.appendChild(card);
+    });
+  }
+  async function runSearch() {
+    const q = $('memQuery').value.trim();
+    const seq = ++memSeq;
+    try {
+      const r = await fetch('/api/memory/search?q=' + encodeURIComponent(q) + '&mode=' + memMode + '&k=10');
+      const res = await r.json();
+      if (seq !== memSeq) return;
+      if (!r.ok || res.ok === false) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = res.error || ('HTTP ' + r.status); const box = $('memResults'); while (box.firstChild) box.removeChild(box.firstChild); box.appendChild(e); return; }
+      renderResults(res);
+    } catch (err) { $('memMeta').textContent = 'search failed'; }
+  }
+
+  // -- Copy Report (always anonymized: session_NN, no paths) --------------------------------------------
+  function buildReport(snap) {
+    const k = snap.kpis || {}, a = k.active || {}, s = snap.summary || {};
+    const sid = $('session').value;
+    const scope = sid ? 'session ' + sess(sid) : 'all sessions (' + s.sessions + ')';
+    const usd = (v) => '$' + Number(v || 0).toFixed(4);
+    return [
+      '# Cache-Aware Context — KPI report (' + scope + ')',
+      '',
+      '- generated: ' + (snap.generated_at || '').replace('T', ' ') + (snap.control && snap.control.context_engine ? ' · engine: ' + snap.control.context_engine : ''),
+      '- cache hit: **' + (k.cache_hit_pct || 0).toFixed(1) + ' %** (' + fmtInt(k.cached_tokens) + ' cached / ' + fmtInt(k.prompt_tokens) + ' prompt tokens, ' + fmtInt(k.api_calls) + ' API calls' + (k.cache_misses ? ', ' + k.cache_misses + ' misses' : '') + ')',
+      '- tokens saved (cached): ' + fmtInt(k.tokens_saved),
+      '- cost vs naive: **-' + (k.cost_saving_pct || 0).toFixed(1) + ' %** (' + usd(k.usd_engine) + ' vs ' + usd(k.usd_naive) + ' est. @ GLM-5.4 rates)',
+      '- pack latency p50 / p95: ' + (k.pack_p50_ms === null ? '—' : fmtMs(k.pack_p50_ms)) + ' / ' + (k.pack_p95_ms === null ? '—' : fmtMs(k.pack_p95_ms)) + ' over ' + fmtInt(k.pack_events) + ' select_context calls',
+      '- prefix stability: ' + (k.prefix_stability_pct === null || k.prefix_stability_pct === undefined ? '—' : k.prefix_stability_pct.toFixed(1) + ' %'),
+      '- dead-ends pruned: ' + fmtInt(k.dead_ends_pruned) + ' branches (' + fmtInt(k.dead_ends_tokens_pruned) + ' tokens evicted)',
+      '- guardrail alerts: ' + fmtInt(k.guardrail_alerts) + ' · loop warnings: ' + fmtInt(k.loop_warnings),
+      '- current pack: ' + (a.engine_status || '—') + (a.prefix_hash ? ' · prefix ' + a.prefix_hash : '') + ' · zone A ' + fmtInt(a.prefix_tokens) + ' + zone B ' + fmtInt(a.suffix_tokens) + ' / ' + fmtInt(a.budget_tokens) + ' tok · blocks sel/drop ' + fmtInt(a.selected_blocks) + '/' + fmtInt(a.dropped_blocks),
+      '- memory index: ' + (snap.memory && snap.memory.exists ? fmtInt(snap.memory.chunks) + ' chunks · int8 ' + snap.memory.int8_mb + ' MB vs float32 ' + snap.memory.float32_mb + ' MB' : 'not built'),
+      '',
+    ].join('\n');
+  }
+  async function copyText(text) {
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (_) {}
+    try {  // fallback for browsers/contexts without the async clipboard API
+      const area = document.createElement('textarea'); area.value = text; area.setAttribute('readonly', ''); area.style.position = 'fixed'; area.style.left = '-9999px';
+      document.body.appendChild(area); area.select(); const ok = document.execCommand('copy'); document.body.removeChild(area); return ok;
+    } catch (_) { return false; }
+  }
+  $('copyBtn').addEventListener('click', async () => {
+    if (!latest) return;
+    const text = buildReport(latest);
+    if (await copyText(text)) toast('Anonymized Markdown report copied (' + ($('session').value ? sess($('session').value) : 'all sessions') + ').');
+    else toast('Clipboard unavailable — use the snapshot JSON instead.', 'err');
+  });
+
+  // -- keyboard shortcuts (ignored while typing) --------------------------------------------------------
+  document.addEventListener('keydown', (e) => {
+    const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (!$('modal').classList.contains('hidden')) return;
+    if (e.key === '1') setTab('api'); else if (e.key === '2') setTab('pack'); else if (e.key === '3') setTab('mem');
+    else if (e.key === 'm' || e.key === 'M') $('maskBtn').click();
+    else if (e.key === 'p' || e.key === 'P') togglePause();
+    else if (e.key === '/') { e.preventDefault(); setTab('mem'); $('memQuery').focus(); }
+  });
+  setTab('api');
   loadControl();
   connect();
 })();

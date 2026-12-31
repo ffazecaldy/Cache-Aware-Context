@@ -269,7 +269,7 @@ def test_http_index_snapshot_health_and_404(tmp_path):
         assert json.loads(body)["kpis"]["api_calls"] == 3
         status, headers, body = _get(server.url)
         assert status == 200 and headers["Content-Type"].startswith("text/html") and headers["X-Content-Type-Options"] == "nosniff"
-        assert b"Cache-Aware Context" in body and b"EventSource('/api/stream')" in body and b"textContent" in body
+        assert b"Cache-Aware Context" in body and b"EventSource('/api/stream?interval=" in body and b"textContent" in body
         assert b"hermes config set context.engine cache-aware-context" in body and b"hermes gateway restart" in body
         assert b"innerHTML" not in body  # every dynamic string goes through textContent
         status, _, body = _get(server.url + "healthz")

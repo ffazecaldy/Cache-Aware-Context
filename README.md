@@ -15,7 +15,7 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-265%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-287%20passed-2da44f?labelColor=1c2333)](tests/)
 [![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
@@ -133,18 +133,23 @@ on injected tool-call loops.
 stdlib HTTP server, SQLite opened read-only, Server-Sent Events that push only when the DBs change, and a per-process
 CSRF token with strict loopback `Host`/`Origin` checks on every `POST`. Every `select_context()` call is logged as a
 `pack_events` row and every memory prefetch / search as a `retrieval_events` row — so the KPI cards are the **real**
-numbers from your GLM sessions: cache hit %, tokens saved, cost vs naive (cached reads priced at 1/5.4), pack latency
-p50/p95, dead-ends pruned, guardrail alerts, the Zone A / Zone B budget bar, inline SVG charts (cache hit per call with
-red cache-miss dots; API latency vs pack overhead), anomaly badges (`CACHE MISS`, `REPACKED`, `DEAD-END PRUNED`,
-`GUARDRAIL`, `PREFIX CHANGED`), an expandable per-event inspector, three live feeds (API calls · context packing & DAG ·
-hybrid memory) and a **Mask IDs** toggle that anonymises session ids and paths for clean screenshots. The control bar
-reads `context.engine` / `memory.provider` from `config.yaml` (read-only) and switches them through the `hermes` CLI
-(allowlisted values, `shell=False`), restarts the gateway with a confirmation modal, and powers the HUD off cleanly
-("HUD Stopped — safe to close this tab"). If nothing is recorded yet, the HUD shows the exact two commands to activate
-the engine and restart the gateway.
+numbers from your GLM sessions: cache hit %, tokens saved, cost vs naive (cached reads priced at 1/5.4, plus an estimated
+USD sub-label at GLM-5.4 rates), pack latency p50/p95, dead-ends pruned, guardrail alerts, the Zone A / Zone B budget bar,
+inline SVG charts (cache hit per call with red cache-miss dots; API latency vs pack overhead), anomaly badges (`CACHE MISS`,
+`REPACKED`, `DEAD-END PRUNED`, `GUARDRAIL`, `PREFIX CHANGED`), an expandable per-event inspector, three live feeds (API calls ·
+context packing & DAG · hybrid memory) and a **Mask IDs** toggle that anonymises session ids and paths for clean screenshots.
+The browser tab title mirrors live health (`94.2% · LOCKED · Cache-Aware HUD`), a `live · synced Ns ago` ticker and a
+`1s / 2s / 5s / Pause` cadence selector sit in the header, and new rows arrive with a subtle emerald flash. The **Hybrid Memory**
+tab has a read-only *Live Index Search* (Hybrid RRF / BM25 / Int8 Vector, same scoring as the provider, per-source score bars,
+masked paths); **Copy Report** puts an always-anonymized Markdown KPI summary on the clipboard; `1-3` switch tabs, `M` masks,
+`P` pauses, `/` focuses the search. The control bar reads `context.engine` / `memory.provider` from `config.yaml` (read-only)
+and switches them through the `hermes` CLI (allowlisted values, `shell=False`), restarts the gateway with a confirmation modal,
+and powers the HUD off cleanly ("HUD Stopped — safe to close this tab"). If nothing is recorded yet, the HUD shows the exact
+two commands to activate the engine and restart the gateway.
 
 ```bash
-cache-aware-context install-shortcut          # Windows: "Cache-Aware Context HUD.lnk" on the Desktop
+cache-aware-context install-shortcut          # Windows: "Cache-Aware Context HUD.lnk" on the Desktop (with the app icon)
+cache-aware-context build-icon                # rebuild docs/assets/app-icon.ico (256/64/48/32/16) from app-icon.png
 ```
 
 The shortcut starts the HUD with **no console window** (`.venv\Scripts\pythonw.exe`), opens the browser, re-uses an
@@ -201,7 +206,7 @@ hermes config set memory.provider builtin
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 265 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 287 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --sessions 40
 # end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 91/91 checks

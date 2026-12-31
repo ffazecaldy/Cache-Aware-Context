@@ -83,6 +83,7 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev]"  # once / after dep
 .venv/Scripts/python.exe -m cache_aware_context dashboard [--port 8765] [--open]   # live HUD, 127.0.0.1 only
 .venv/Scripts/python.exe -m cache_aware_context watch [--interval 1.5] [--once]     # compact terminal summary
 .venv/Scripts/python.exe -m cache_aware_context install-shortcut [--port 8765]     # Windows Desktop shortcut (.lnk is git-ignored)
+.venv/Scripts/python.exe -m cache_aware_context build-icon                         # Windows: app-icon.ico (256/64/48/32/16) from docs/assets/app-icon.png
 
 # NEVER from an agent session (they touch the user's live setup): `hermes config set …`, `hermes gateway restart`,
 # the HUD's POST /api/control/* and the Desktop shortcut's target. Tests fake the Hermes CLI (`tests/test_dashboard_control.py`).
