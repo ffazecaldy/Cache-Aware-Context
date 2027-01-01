@@ -7,6 +7,7 @@
     watch      compact terminal summary refreshed in place (``--once`` for a single frame)
     install-shortcut  Windows: Desktop shortcut that starts the HUD with no console window (app icon when built)
     build-icon  Windows: multi-size app-icon.ico (256/64/48/32/16) from docs/assets/app-icon.png, stdlib only
+    import-hermes  read-only import of past Hermes sessions ($HERMES_HOME/state.db) into the local telemetry DB (``--include-memory``, ``--dry-run``)
     deploy     install the plugins into $HERMES_HOME/plugins and print how to enable them
     path       print the telemetry DB location
 """
@@ -82,6 +83,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_icon = sub.add_parser("build-icon", help="Windows: build the multi-size app-icon.ico (256/64/48/32/16) from docs/assets/app-icon.png")
     p_icon.add_argument("--source", help="source PNG (default: <repo>/docs/assets/app-icon.png)")
     p_icon.add_argument("--out", help="output ICO (default: <repo>/docs/assets/app-icon.ico)")
+
+    p_import = sub.add_parser("import-hermes", help="read-only import of past Hermes sessions ($HERMES_HOME/state.db) into the local telemetry DB")
+    p_import.add_argument("--hermes-db", help="path to state.db (default: $HERMES_HOME/state.db)")
+    p_import.add_argument("--db", help="telemetry DB to update (default: the platform default)")
+    p_import.add_argument("--memory-db", help="memory DB for --include-memory (default: the platform default)")
+    p_import.add_argument("--include-memory", action="store_true", help="also index past local conversations into memory.db (deduplicated, 100%% local)")
+    p_import.add_argument("--dry-run", action="store_true", help="count what would be imported without writing anything")
+    p_import.add_argument("--json", action="store_true", help="print the report as JSON")
 
     p_path = sub.add_parser("path", help="print the telemetry DB path")
     p_path.add_argument("--db", help="telemetry DB path (default: the platform default)")
@@ -255,8 +264,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     handlers = {"report": cmd_report, "index": cmd_index, "search": cmd_search, "deploy": cmd_deploy, "path": cmd_path,
-                "dashboard": cmd_dashboard, "watch": cmd_watch, "install-shortcut": cmd_install_shortcut, "build-icon": cmd_build_icon}
+                "dashboard": cmd_dashboard, "watch": cmd_watch, "install-shortcut": cmd_install_shortcut, "build-icon": cmd_build_icon,
+                "import-hermes": cmd_import_hermes}
     return int(handlers[args.command](args) or 0)
+
+
+def cmd_import_hermes(args: argparse.Namespace) -> int:
+    """Import past Hermes sessions read-only into the local telemetry DB (counts only — never prints content)."""
+    from .telemetry.hermes_importer import HermesHistoryError, HermesHistoryImporter
+
+    importer = HermesHistoryImporter(args.hermes_db, args.db, args.memory_db)
+    try:
+        report = importer.run(include_memory=bool(args.include_memory), dry_run=bool(args.dry_run))
+    except HermesHistoryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    data = report.as_dict()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    verb = "Would import" if report.dry_run else "Imported"
+    print(f"{verb} {report.sessions_imported} historical sessions ({report.aggregate_rows} aggregate rows) into {report.telemetry_db}")
+    print(f"  found {report.sessions_found} sessions with usage in {report.hermes_db} · by source: " + ", ".join(f"{k} {v}" for k, v in sorted(report.by_source.items())))
+    print(f"  skipped: {report.sessions_skipped_live} already recorded live by the plugin · {report.sessions_already_imported} previously imported")
+    if report.memory_db:
+        print(f"  memory: {report.memory_sessions} sessions · {report.memory_messages} messages · {report.memory_chunks_added} chunks added · {report.memory_duplicates} duplicates skipped")
+    print(f"  {report.elapsed_s:.2f}s · source DB opened read-only (mode=ro, query_only)")
+    return 0
 
 
 def cmd_build_icon(args: argparse.Namespace) -> int:

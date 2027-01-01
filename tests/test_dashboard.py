@@ -180,7 +180,7 @@ def test_snapshot_seeded_kpis(tmp_path):
     k = snap["kpis"]
     assert k["api_calls"] == 3 and k["prompt_tokens"] == 3300 and k["cached_tokens"] == 2700 and k["uncached_tokens"] == 600
     assert k["cache_hit_pct"] == pytest.approx(81.82, abs=0.01) and k["tokens_saved"] == 2700
-    assert k["cost_engine"] == pytest.approx(600 + 2700 / 5.4) and k["cost_saving_pct"] == pytest.approx(100 * (1 - (600 + 500) / 3300), abs=0.05)
+    assert k["cost_engine"] == pytest.approx(600 + 2700 / 5.4) and k["cost_saving_pct"] == pytest.approx(100 * (1 - k["usd_engine"] / k["usd_naive"]), abs=0.05)  # one USD model for % + $
     assert k["pack_events"] == 2 and k["pack_p50_ms"] == pytest.approx(0.95) and k["pack_p95_ms"] == pytest.approx(1.2, abs=0.03) and k["prefix_stability_pct"] == 100.0
     assert k["dead_ends_pruned"] == 1 and k["dead_ends_tokens_pruned"] == 50 and k["guardrail_alerts"] == 1 and k["loop_warnings"] == 1
     assert k["active"]["engine_status"] == "REPACKED" and k["active"]["prefix_hash"] == "abcdef123456" and k["active"]["repacked"] is True

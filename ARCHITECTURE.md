@@ -203,6 +203,21 @@ separate, optional component for Phase 4 if the steering message proves insuffic
   `data_version`; a missing DB is never created). `GET /favicon.ico` and `GET /assets/app-icon.png` serve only the
   allowlisted files under `docs/assets/` (no path traversal). `build-icon` (`icons.py`) resizes the PNG with Windows GDI+
   via PowerShell and packs the 256/64/48/32/16 PNG frames into the ICO with stdlib `struct`.
+- **Hermes history importer** (`telemetry/hermes_importer.py`, schema 4): `state.db` is opened strictly read-only
+  (`mode=ro` + `PRAGMA query_only=ON`, never created or migrated); each past session becomes ONE `sessions` row + ONE
+  aggregate `api_calls` row tagged `source='hermes_history'` (plugin rows stay `'live_plugin'`, schema-4 additive columns).
+  Idempotent (`INSERT OR IGNORE` on `(hermes_home, session_id)`), never clobbers a live-recorded session, counts only in
+  its reports. `--include-memory` chunks past user/assistant text (desktop/cli/tui/local sessions, `active=1`, no
+  `display_kind`, ≥ 40 chars) into `memory.db` under `history/<sha256(id)[:12]>/m-<ms>-<id8>.md` — content-hash dedupe
+  makes re-runs no-ops. Also exposed as `POST /api/control/import-hermes` (token + loopback) from the control drawer.
+- **HUD v3 design contract** (`dashboard/static/index.html`): canvas `#08090C` / cards `#101217` / elevated `#161922`,
+  hairline borders + top specular edge; KPI values off-white tabular, colour only on pills/badges/3D layers (emerald =
+  locked cache & savings, violet = knapsack/hybrid, amber = repacks/warnings, red = misses); `--spring` easing for drawer,
+  tab underline and row expansion; 350 ms rAF numeric tweening with a `setTimeout` fallback (rAF is paused in hidden tabs);
+  spotlight on hero cards; all motion gated by `prefers-reduced-motion`. One USD model (`GLM_RATES_USD_PER_M`) drives
+  `% saved`, `$ saved` and the subline; `cost_engine/cost_naive` are legacy token units only. The context stack is pure
+  CSS 3D (`rotateX(56deg) rotateZ(-36deg)`, slab thickness ∝ share of budget, ±5° parallax, hover lift 12 px) with a flat
+  fallback; charts never mix scales (segmented API/pack toggle, each with its own labelled axis and dashed p50).
 - `cache-aware-context install-shortcut` (`launcher.py`) — Windows Desktop shortcut via PowerShell `WScript.Shell` COM; every
   path travels through environment variables, nothing machine-specific in source. `.lnk` files are git-ignored.
 

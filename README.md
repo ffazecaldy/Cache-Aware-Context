@@ -15,7 +15,7 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-287%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-300%20passed-2da44f?labelColor=1c2333)](tests/)
 [![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
@@ -131,26 +131,49 @@ on injected tool-call loops.
 
 `cache-aware-context dashboard --open` (or the Desktop shortcut) serves a single-file dark HUD on **127.0.0.1 only**:
 stdlib HTTP server, SQLite opened read-only, Server-Sent Events that push only when the DBs change, and a per-process
-CSRF token with strict loopback `Host`/`Origin` checks on every `POST`. Every `select_context()` call is logged as a
-`pack_events` row and every memory prefetch / search as a `retrieval_events` row — so the KPI cards are the **real**
-numbers from your GLM sessions: cache hit %, tokens saved, cost vs naive (cached reads priced at 1/5.4, plus an estimated
-USD sub-label at GLM-5.4 rates), pack latency p50/p95, dead-ends pruned, guardrail alerts, the Zone A / Zone B budget bar,
-inline SVG charts (cache hit per call with red cache-miss dots; API latency vs pack overhead), anomaly badges (`CACHE MISS`,
-`REPACKED`, `DEAD-END PRUNED`, `GUARDRAIL`, `PREFIX CHANGED`), an expandable per-event inspector, three live feeds (API calls ·
-context packing & DAG · hybrid memory) and a **Mask IDs** toggle that anonymises session ids and paths for clean screenshots.
-The browser tab title mirrors live health (`94.2% · LOCKED · Cache-Aware HUD`), a `live · synced Ns ago` ticker and a
-`1s / 2s / 5s / Pause` cadence selector sit in the header, and new rows arrive with a subtle emerald flash. The **Hybrid Memory**
-tab has a read-only *Live Index Search* (Hybrid RRF / BM25 / Int8 Vector, same scoring as the provider, per-source score bars,
-masked paths); **Copy Report** puts an always-anonymized Markdown KPI summary on the clipboard; `1-3` switch tabs, `M` masks,
-`P` pauses, `/` focuses the search. The control bar reads `context.engine` / `memory.provider` from `config.yaml` (read-only)
-and switches them through the `hermes` CLI (allowlisted values, `shell=False`), restarts the gateway with a confirmation modal,
-and powers the HUD off cleanly ("HUD Stopped — safe to close this tab"). If nothing is recorded yet, the HUD shows the exact
-two commands to activate the engine and restart the gateway.
+CSRF token with strict loopback `Host`/`Origin` checks on every `POST`. The design follows the restraint of Linear / Vercel
+Observability: a layered charcoal surface system (`#08090C` canvas, hairline borders with a top specular edge), crisp
+off-white tabular numbers, colour reserved for small semantic pills, a cursor-tracking spotlight on the hero cards, spring
+easing (`cubic-bezier(.16,1,.3,1)`) for the drawer, tab underline and row expansion, 350 ms numeric tweening on live KPI
+updates, a pulse ring on the live dot — all disabled under `prefers-reduced-motion`. Numbers are human-formatted
+everywhere (`34.8M` tokens with the exact integer on hover, `$39.68 saved`, `22.3 ms` / `9.8s`, `19.6 MB`).
+
+- **One 54 px glass top bar**: `● Live · 2s` pill (never the word twice), session dropdown with clean dates, call counts
+  and `live` / `history` badges, `1s / 2s / 5s / Pause` cadence, **Engine & Controls** (slide-over drawer with blur:
+  `context.engine`, `memory.provider`, Restart Gateway, **Import Hermes History**, read-only data-source status),
+  **Mask IDs** (off by default, amber when on), Copy Report, Power Off.
+- **Four hero cards with `(i)` tooltips**: Prompt Cache Hit (`92.1%`, `+340.8M cached`, `370M prompt · 2 misses`),
+  Estimated Savings (`74.5% saved`, `$388.47 saved`, `$133.32 actual vs $521.79 naive` — one USD model for % and $),
+  Engine Overhead (`22.3 ms` p50, `p95 35.3 ms · 1.97% of API latency`), DAG Pruning & Guardrails.
+- **Interactive 3D isometric Context Stack** (pure CSS `perspective(900px) rotateX(56deg) rotateZ(-36deg)`): an emerald
+  base slab for Zone A (lock badge + 8-char fingerprint, thickness ∝ prefix share), violet slices for the Zone B knapsack
+  suffix that glow when a repack happens, a dashed headroom slab for the free budget and a floating amber micro-slab for
+  DAG pruning / int8 memory compression. Mouse parallax is bounded to ±5°; hovering or focusing a slab lifts it 12 px
+  along Z and highlights its row in the architectural breakdown (tokens, % of budget, stability, kept/dropped). A
+  `Flat / 3D` toggle switches back to a linear bar.
+- **Honest SVG charts** with real Y-axes (`100% / 50% / 0%`), an emerald area gradient, red cache-miss markers, a
+  snapping crosshair with a floating tooltip, and a segmented `API Latency (s)` | `Pack Overhead (ms)` toggle — never two
+  scales hidden in one plot — each with a dashed p50 reference line.
+- **High-signal activity table**: sliding tab underline, quick filters (`All` / `Cache Misses (<50%)` / `Slow (>15s)` and
+  `All` / `Repacked` / `Pruned` / `Guardrails`), semantic badges (`MISS`, `REPACK`, `PRUNED`, `GUARD`, `HISTORY`), animated
+  row expansion for the inspector, and the read-only *Live Index Search* (Hybrid RRF / BM25 / Int8 Vector, per-source score
+  bars) inside the Hybrid Memory tab. The browser tab title mirrors live health (`92.1% · LOCKED · Cache-Aware HUD`).
 
 ```bash
 cache-aware-context install-shortcut          # Windows: "Cache-Aware Context HUD.lnk" on the Desktop (with the app icon)
 cache-aware-context build-icon                # rebuild docs/assets/app-icon.ico (256/64/48/32/16) from app-icon.png
+cache-aware-context import-hermes --dry-run   # count past Hermes sessions that would be imported (read-only on state.db)
+cache-aware-context import-hermes --include-memory   # import them into telemetry.db (+ past conversations into memory.db)
 ```
+
+**Read-only Hermes history importer.** Past sessions live in `$HERMES_HOME/state.db`, which the plugin never touched
+until now. `import-hermes` opens it strictly read-only (`mode=ro`, `PRAGMA query_only=ON`), turns every historical session
+into ONE `sessions` row + ONE aggregate `api_calls` row tagged `source = 'hermes_history'` (plugin rows stay
+`'live_plugin'`), never clobbers a session the plugin already recorded live, is idempotent on re-run, and with
+`--include-memory` chunks past local conversations (desktop / cli / tui / local sources, superseded and system rows
+skipped) into `memory.db` under deterministic `history/<hash>/…` paths — deduplicated by content hash, 100% local, never
+printed. The same import runs from the **Import Hermes History** button in the drawer (`POST /api/control/import-hermes`,
+token + loopback validated). Nothing leaves the machine and nothing private ever reaches the repository.
 
 The shortcut starts the HUD with **no console window** (`.venv\Scripts\pythonw.exe`), opens the browser, re-uses an
 already running instance instead of binding twice, and logs silent startup errors to `%LOCALAPPDATA%\cache-aware-context\hud.log`.
@@ -206,7 +229,7 @@ hermes config set memory.provider builtin
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 287 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 300 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --sessions 40
 # end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 91/91 checks

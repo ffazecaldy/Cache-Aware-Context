@@ -120,6 +120,15 @@ def _row_counts(conn: sqlite3.Connection | None) -> dict[str, int]:
 
 # -- snapshot ----------------------------------------------------------------------------------------
 
+def _api_call_row(row: sqlite3.Row) -> dict[str, Any]:
+    """Snapshot shape of one API call: ``uncached_tokens`` is an alias of the store's ``input_tokens`` bucket, ``source`` tells
+    live plugin rows (``live_plugin``) from imported history aggregates (``hermes_history``)."""
+    out = dict(row)
+    out["uncached_tokens"] = int(out.get("input_tokens") or 0)
+    out["source"] = out.get("source") or "live_plugin"
+    return out
+
+
 def _session_metrics_row(session: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
     calls = _rows(conn, "SELECT * FROM api_calls WHERE session_row = ?", (session["id"],))
     turns = _rows(conn, "SELECT * FROM turns WHERE session_row = ?", (session["id"],))
@@ -128,7 +137,8 @@ def _session_metrics_row(session: dict[str, Any], conn: sqlite3.Connection) -> d
         metrics = session_metrics(session, calls, turns, compactions=compactions)
     except Exception:  # defensive: a malformed row must never break the HUD
         metrics = None
-    out = {k: session.get(k) for k in ("id", "session_id", "model", "platform", "engine_version", "started_at", "ended_at", "turn_count", "api_call_count")}
+    out = {k: session.get(k) for k in ("id", "session_id", "model", "platform", "engine_version", "started_at", "ended_at", "turn_count", "api_call_count", "source")}
+    out["source"] = out.get("source") or "live_plugin"
     if metrics is not None:
         out.update({k: getattr(metrics, k, None) for k in (
             "prompt_tokens", "cached_tokens", "uncached_input_tokens", "completion_tokens", "cache_hit_ratio",
@@ -151,9 +161,10 @@ def telemetry_snapshot(telemetry_db: str | Path | None, *, limit: int = 100) -> 
             data_version=_data_version(conn),
             counts=_row_counts(conn),
             sessions=[_session_metrics_row(s, conn) for s in sessions],
-            api_calls=_rows(conn, "SELECT a.id, a.seq, a.ts, a.latency_ms, a.prompt_tokens, a.cached_tokens, a.cache_hit_ratio, "
-                                  "a.input_tokens, a.completion_tokens, a.reasoning_tokens, s.session_id FROM api_calls a "
-                                  "LEFT JOIN sessions s ON s.id = a.session_row ORDER BY a.id DESC LIMIT ?", (limit,)),
+            # ordered by time (not id): imported history is inserted last but happened earlier, so recent live calls stay in the window
+            api_calls=[_api_call_row(r) for r in _rows(conn, "SELECT a.id, a.seq, a.ts, a.latency_ms, a.prompt_tokens, a.cached_tokens, a.cache_hit_ratio, "
+                                  "a.input_tokens, a.completion_tokens, a.reasoning_tokens, a.request_messages, a.source, s.session_id, s.model FROM api_calls a "
+                                  "LEFT JOIN sessions s ON s.id = a.session_row ORDER BY a.ts DESC, a.id DESC LIMIT ?", (limit,))],
             pack_events=_rows(conn, "SELECT * FROM pack_events ORDER BY id DESC LIMIT ?", (limit,)),
             loop_warnings=_rows(conn, "SELECT w.id, w.kind, w.detail, w.ts, s.session_id FROM loop_warnings w "
                                       "LEFT JOIN sessions s ON s.id = w.session_row ORDER BY w.id DESC LIMIT ?", (limit,)),
@@ -220,21 +231,29 @@ def build_kpis(telemetry: dict[str, Any], memory: dict[str, Any]) -> dict[str, A
                   "selected_blocks": latest.get("selected_blocks") or 0, "dropped_blocks": latest.get("dropped_blocks") or 0,
                   "session_id": latest.get("session_id"), "ts": latest.get("ts"), "pack_ms": latest.get("pack_ms"), "repacked": bool(latest.get("repacked"))}
     cache_misses = sum(1 for c in calls if c.get("prompt_tokens") and 100.0 * int(c.get("cached_tokens") or 0) / int(c["prompt_tokens"]) < 50.0)
+    api_p50, api_p95 = _percentiles([c.get("latency_ms") for c in calls])
     completion = sum(int(c.get("completion_tokens") or 0) for c in calls)
     rates = GLM_RATES_USD_PER_M
     usd_engine = (uncached * rates["uncached_input"] + cached * rates["cached_input"] + completion * rates["output"]) / 1e6
     usd_naive = (prompt * rates["uncached_input"] + completion * rates["output"]) / 1e6
+    # one source of truth for "X% saved": the same USD model shown in the pill and the subline (never a second, diverging formula)
+    saving_pct = round(100.0 * (1.0 - usd_engine / usd_naive), 2) if usd_naive else 0.0
     return {
         "api_calls": len(calls),
         "prompt_tokens": prompt, "cached_tokens": cached, "uncached_tokens": uncached, "completion_tokens": completion,
         "cache_hit_pct": round(100.0 * cached / prompt, 2) if prompt else 0.0,
         "tokens_saved": cached,
         "cache_misses": cache_misses,
-        "cost_engine": round(cost_engine, 1), "cost_naive": round(cost_naive, 1),
-        "cost_saving_pct": round(100.0 * (1.0 - cost_engine / cost_naive), 2) if cost_naive else 0.0,
+        "cost_engine": round(cost_engine, 1), "cost_naive": round(cost_naive, 1),   # legacy token units (cached read = 1/5.4)
+        "cost_saving_pct": saving_pct,
         "usd_engine": round(usd_engine, 6), "usd_naive": round(usd_naive, 6),
         "usd_saved": round(usd_naive - usd_engine, 6), "usd_rates": {"label": "est. @ GLM-5.4 rates", **rates},
         "pack_events": len(packs), "pack_p50_ms": None if p50 is None else round(p50, 3), "pack_p95_ms": None if p95 is None else round(p95, 3),
+        "api_p50_ms": None if api_p50 is None else round(api_p50, 3), "api_p95_ms": None if api_p95 is None else round(api_p95, 3),
+        "overhead_pct": (round(100.0 * p50 / api_p50, 3) if (p50 is not None and api_p50) else None),
+        "active_blocks": int(active.get("dropped_blocks") or 0),
+        "sessions_live": sum(1 for s in telemetry.get("sessions", []) if (s.get("source") or "live_plugin") == "live_plugin"),
+        "sessions_history": sum(1 for s in telemetry.get("sessions", []) if s.get("source") == "hermes_history"),
         "prefix_stability_pct": round(100.0 * sum(stable) / len(stable), 2) if stable else None,
         "dead_ends_pruned": sum(int(p.get("dead_ends_pruned") or 0) for p in packs),
         "dead_ends_tokens_pruned": sum(int(p.get("tokens_pruned") or 0) for p in packs),
@@ -442,19 +461,27 @@ def read_config_modes(config_path: str | Path | None = None) -> dict[str, Any]:
 
 
 def control_status(memory_db: str | Path | None = None, config_path: str | Path | None = None) -> dict[str, Any]:
-    """Current engine / provider (from config), whether the hermes CLI is reachable, and memory index stats."""
+    """Current engine / provider (from config), whether the hermes CLI is reachable, memory index stats and DB sources."""
     modes = read_config_modes(config_path)
     try:
         cli = resolve_hermes_cli()
     except Exception:  # defensive
         cli = None
+    home = _hermes_home()
+    history_db = Path(home) / "state.db"
     return {
         **modes,
         "hermes_cli": cli,
-        "hermes_home": str(_hermes_home()),
+        "hermes_home": str(home),
         "allowed": {target: list(values) for target, values in CONTROL_TARGETS.items()},
         "memory": memory_snapshot(memory_db),
         "restart_hint": "Config changes apply only after a gateway restart and a NEW chat (engines are chosen per agent build).",
+        # read-only sources shown in the control drawer
+        "sources": {
+            "history_db": str(history_db), "history_exists": history_db.is_file(),
+            "history_hint": "Past Hermes sessions are imported read-only (mode=ro) and never leave this machine." if history_db.is_file()
+                            else "$HERMES_HOME/state.db not found — nothing to import yet.",
+        },
     }
 
 
@@ -572,6 +599,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         allowed, reason = self._authorize()
         if not allowed:
+            # drain the request body first: closing a socket with unread data makes Windows emit an RST and the
+            # client then sees ConnectionAbortedError instead of our clean 403
+            self._read_json()
             self._send_json({"ok": False, "error": reason}, status=403)
             return
         body = self._read_json()
@@ -584,6 +614,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(result, status=int(result.get("status", 200)))
             elif path == "/api/control/restart-gateway":
                 result = restart_gateway()
+                self._send_json(result, status=int(result.get("status", 200)))
+            elif path == "/api/control/import-hermes":
+                result = self.server.run_import(include_memory=bool(body.get("include_memory", False)), dry_run=bool(body.get("dry_run", False)))
                 self._send_json(result, status=int(result.get("status", 200)))
             else:
                 self._send_json({"ok": False, "error": "not found"}, status=404)
@@ -741,6 +774,18 @@ class DashboardServer(ThreadingHTTPServer):
     def control_status(self) -> dict[str, Any]:
         with self._lock:
             return control_status(self.memory_db, self.config_path)
+
+    def run_import(self, *, include_memory: bool = False, dry_run: bool = False) -> dict[str, Any]:
+        """Read-only import of past Hermes sessions (``$HERMES_HOME/state.db``) into the HUD's telemetry DB. Counts only."""
+        from ..telemetry.hermes_importer import HermesHistoryError, HermesHistoryImporter
+
+        hermes_db = Path(self.config_path).parent / "state.db" if self.config_path else None
+        try:
+            importer = HermesHistoryImporter(hermes_db, self.telemetry_db, self.memory_db)
+            report = importer.run(include_memory=include_memory, dry_run=dry_run)
+        except HermesHistoryError as exc:
+            return {"ok": False, "status": 409, "error": str(exc)}
+        return {"ok": True, "status": 200, "report": report.as_dict()}
 
     def change_key(self) -> tuple:
         return change_key(self.telemetry_db, self.memory_db)

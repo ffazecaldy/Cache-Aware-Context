@@ -28,7 +28,15 @@ from ..paths import default_db_path
 from .analyzer import SessionMetrics, aggregate, session_metrics
 from .loopguard import MIN_SEQUENCE_LEN, WARNING_SEQUENCE_REPEAT, SequenceAnalysis, canonical_json
 
-SCHEMA_VERSION = 3  # 2: guardrail_interventions + context_packs · 3: pack_events + retrieval_events (additive; IF NOT EXISTS DDL)
+SCHEMA_VERSION = 4  # 2: guardrail_interventions + context_packs · 3: pack_events + retrieval_events · 4: source columns (additive)
+
+#: Additive column migrations for DBs created before schema 4 (IF NOT EXISTS DDL cannot alter existing tables).
+COLUMN_MIGRATIONS = (
+    ("sessions", "source", "TEXT NOT NULL DEFAULT 'live_plugin'"),
+    ("api_calls", "source", "TEXT NOT NULL DEFAULT 'live_plugin'"),
+)
+SOURCE_LIVE = "live_plugin"          # rows written by the plugin while Hermes runs
+SOURCE_HISTORY = "hermes_history"    # aggregates imported from $HERMES_HOME/state.db (never overwrite live rows)
 
 #: Canonical usage buckets exactly as Hermes builds ``usage_dict`` (agent/turn_usage.py:199-208).
 USAGE_INT_KEYS = (
@@ -62,6 +70,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     turn_count        INTEGER NOT NULL DEFAULT 0,
     api_call_count    INTEGER NOT NULL DEFAULT 0,
     message_count     INTEGER,
+    source            TEXT NOT NULL DEFAULT 'live_plugin',
     UNIQUE (hermes_home, session_id)
 );
 
@@ -108,7 +117,8 @@ CREATE TABLE IF NOT EXISTS api_calls (
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
     total_tokens     INTEGER NOT NULL DEFAULT 0,
-    turn_row         INTEGER REFERENCES turns(id) ON DELETE SET NULL
+    turn_row         INTEGER REFERENCES turns(id) ON DELETE SET NULL,
+    source           TEXT NOT NULL DEFAULT 'live_plugin'
 );
 CREATE INDEX IF NOT EXISTS idx_api_calls_session ON api_calls(session_row, seq);
 
@@ -261,10 +271,71 @@ class TelemetryStore:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(DDL)
-        # the additive IF NOT EXISTS DDL above has brought any older DB to the current schema
+        # the additive IF NOT EXISTS DDL above has brought any older DB to the current schema; columns added after a
+        # table was first created need an explicit ALTER (additive, idempotent, data-preserving)
+        for table, column, definition in COLUMN_MIGRATIONS:
+            if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
         self._conn = conn
         return conn
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._ensure_writable()
+        with self._lock:
+            self._ensure().execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (key, value))
+
+    def session_sources(self, hermes_home: str | None = None) -> dict[str, str]:
+        """``{session_id: source}`` for session rows — under ``hermes_home``, or across every home when it is ``None``.
+
+        Tolerates a pre-schema-4 DB opened read-only (no ``source`` column yet): every row there is plugin-written, i.e. ``live_plugin``.
+        """
+        with self._lock:
+            conn = self._ensure()
+            has_source = "source" in {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            where, params = ("", ()) if hermes_home is None else (" WHERE hermes_home = ?", (hermes_home,))
+            if not has_source:
+                return {row["session_id"]: SOURCE_LIVE for row in conn.execute(f"SELECT session_id FROM sessions{where}", params)}
+            return {row["session_id"]: row["source"] for row in conn.execute(f"SELECT session_id, source FROM sessions{where}", params)}
+
+    def record_imported_session(self, *, hermes_home: str, session_id: str, model: str | None, platform: str | None,
+                                started_at: float, ended_at: float | None, message_count: int, tool_calls: int,
+                                api_calls: int, prompt_tokens: int, cached_tokens: int, completion_tokens: int,
+                                reasoning_tokens: int, cache_write_tokens: int) -> bool:
+        """Insert one historical session (source ``hermes_history``) with a single aggregate ``api_calls`` row.
+
+        Idempotent: an existing row for ``(hermes_home, session_id)`` — live or already imported — is left untouched
+        (returns ``False``). Never overwrites live per-call telemetry recorded by the plugin.
+        """
+        self._ensure_writable()
+        with self._lock:
+            conn = self._ensure()
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO sessions(hermes_home, session_id, model, platform, engine_version, started_at, ended_at,
+                                               turn_count, api_call_count, message_count, source)
+                VALUES (?, ?, ?, ?, 'hermes_history', ?, ?, ?, ?, ?, ?)
+                """,
+                (hermes_home, session_id, model, platform, float(started_at), ended_at, int(message_count), int(api_calls),
+                 int(message_count), SOURCE_HISTORY),
+            )
+            if cur.rowcount == 0:
+                return False
+            session_row = int(cur.lastrowid)
+            total = prompt_tokens + completion_tokens
+            ratio = cached_tokens / prompt_tokens if prompt_tokens > 0 else 0.0
+            conn.execute(
+                """
+                INSERT INTO api_calls(session_row, seq, ts, request_messages, usage_available, prompt_tokens, cached_tokens,
+                                      cache_hit_ratio, input_tokens, completion_tokens, cache_write_tokens, reasoning_tokens,
+                                      total_tokens, source)
+                VALUES (?, 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_row, float(started_at), int(message_count), int(prompt_tokens), int(cached_tokens), ratio,
+                 max(0, prompt_tokens - cached_tokens), int(completion_tokens), int(cache_write_tokens), int(reasoning_tokens),
+                 int(total), SOURCE_HISTORY),
+            )
+            return True
 
     def close(self) -> None:
         with self._lock:
