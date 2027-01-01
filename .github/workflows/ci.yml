@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: pure-python ${{ matrix.os }} py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e .[dev,audit]
+      - name: test (native parity tests skip without the wheel)
+        run: python -m pytest -q
+      - name: smoke benchmarks (no network)
+        run: |
+          python benchmarks/bench_rust_vs_python.py --sizes 2000 --backend python
+          python -m compileall -q src benchmarks scripts
+
+  rust:
+    name: rust pyo3 ${{ matrix.os }} py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/cac_core
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e .[dev,audit] maturin
+      - name: rust unit tests (tokenizer parity cases)
+        working-directory: crates/cac_core
+        run: cargo test --release
+      - name: build + install the native wheel into the venv
+        run: maturin develop --release
+      - name: native parity suite (hypothesis, Rust == Python)
+        run: python -m pytest -q tests/test_native_parity.py
+      - name: full suite with the native backend active
+        run: python -m pytest -q
+      - name: python vs rust benchmark
+        run: python benchmarks/bench_rust_vs_python.py --sizes 10000 --backend both

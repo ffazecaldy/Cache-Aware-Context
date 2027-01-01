@@ -18,6 +18,8 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 
+from .. import _native
+
 _TOKEN = re.compile(r"[A-Za-z0-9_]+")
 _CAMEL_ACRONYM = re.compile(r"([A-Z]+)([A-Z][a-z])")  # HTTPServer -> HTTP Server
 _CAMEL_LOWER_UPPER = re.compile(r"([a-z0-9])([A-Z])")  # readFile -> read File
@@ -83,6 +85,8 @@ class Tokenizer:
         mode = mode or self.mode
         if mode not in (MODE_CODE, MODE_TEXT):
             raise ValueError(f"mode must be '{MODE_CODE}' or '{MODE_TEXT}', got {mode!r}")
+        if mode == MODE_CODE and _native.rust is not None:  # zero-regex native splitter, parity-tested
+            return _native.tokenize_code(text)
         out: list[str] = []
         for raw in _TOKEN.findall(text):
             whole = raw.strip("_").lower()

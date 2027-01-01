@@ -25,6 +25,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .. import _native
 from .tokenizer import Tokenizer
 
 K1 = 1.5
@@ -68,6 +69,13 @@ class BM25Index:
         self._norms_stale = True
         self._idf: dict[str, float] = {}    # okapi mode only: term -> (floored) idf, rebuilt lazily
         self._idf_stale = True
+        self._rust = _native.new_bm25(self.k1, self.b, idf_mode)  # compiled mirror (None without the wheel)
+
+    def _rust_reset(self) -> None:
+        self._rust = _native.new_bm25(self.k1, self.b, self.idf_mode)
+        if self._rust is not None:
+            for doc_id, terms in self._doc_terms.items():
+                self._rust.add(doc_id, _native.expand(terms))
 
     # -- stats -------------------------------------------------------------------------------
 
@@ -109,6 +117,8 @@ class BM25Index:
         self._dirty.add(doc_id)
         self._norms_stale = True
         self._idf_stale = True
+        if self._rust is not None:
+            self._rust.add(doc_id, _native.expand(terms))
         return True
 
     def remove(self, doc_id: str) -> bool:
@@ -127,6 +137,8 @@ class BM25Index:
         self._dirty.add(doc_id)  # deletion must reach the persisted table too
         self._norms_stale = True
         self._idf_stale = True
+        if self._rust is not None:
+            self._rust.remove(doc_id)
         return True
 
     def clear(self) -> None:
@@ -134,6 +146,7 @@ class BM25Index:
         self._doc_hash.clear(); self._doc_meta.clear(); self._dirty.clear()
         self._norms.clear(); self._norms_stale = True
         self._idf.clear(); self._idf_stale = True
+        self._rust_reset()
 
     # -- scoring -----------------------------------------------------------------------------
 
@@ -182,6 +195,8 @@ class BM25Index:
         qtf = self.tokenizer.terms(query, mode=mode)
         if not qtf:
             return []
+        if self._rust is not None and self._rust.len() == self.n_docs:  # native path: identical scores/ranking (parity-tested)
+            return [(str(doc_id), float(score)) for doc_id, score in self._rust.search(_native.expand(qtf), k)]
         norms = self._length_norms()
         k1p1 = self.k1 + 1.0
         scores: dict[str, float] = {}
@@ -247,6 +262,7 @@ class BM25Index:
                 self._postings.setdefault(term, {})[doc_id] = tf
         self._norms_stale = True
         self._idf_stale = True
+        self._rust_reset()
         return len(rows)
 
 

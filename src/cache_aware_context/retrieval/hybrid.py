@@ -16,6 +16,8 @@ import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+
+from .. import _native
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +67,9 @@ def recommended_mode(embedder: Any) -> str:
 
 def rrf_fuse(rankings: Mapping[str, Sequence[str]], *, k: int = RRF_K, weights: Mapping[str, float] | None = None) -> list[tuple[str, float]]:
     """Fuse named rankings (ordered doc-id lists) with weighted RRF; ties broken by doc_id."""
+    fused = _native.rrf(rankings.items(), k, weights.items() if weights else None)  # native when available
+    if fused is not None:
+        return fused
     scores: dict[str, float] = {}
     for name, ranked in rankings.items():
         weight = float((weights or {}).get(name, 1.0))
@@ -195,7 +200,7 @@ class HybridEngine:
             return {"db": str(self.db_path), "chunks": len(self._chunks), "bm25_docs": self.bm25.n_docs,
                     "vectors": len(self.vector), "dim": self.vector.dim, "embedder": self.embedder.name,
                     "int8_bytes": self.vector.memory_bytes(), "float32_equiv_bytes": self.vector.float32_bytes(),
-            "default_mode": self.default_mode}
+            "default_mode": self.default_mode, "backend": _native.active_backend()}
 
     def get(self, doc_id: str) -> Chunk | None:
         return self._chunks.get(doc_id)

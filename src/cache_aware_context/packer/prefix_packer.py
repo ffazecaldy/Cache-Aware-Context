@@ -24,6 +24,8 @@ import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from .. import _native
+
 QUANTUM = 32                 # token cost granularity for the DP
 DP_CELL_LIMIT = 2_000_000    # items x capacity-quanta above this -> greedy (table of floats stays <= ~16 MB)
 
@@ -138,7 +140,8 @@ def knapsack_select(blocks: Iterable[Block], budget: int, *, quantum: int | None
     # The greedy needs a positive weight for its density ratio.
     costs_q = [math.ceil(b.token_cost / quantum) for b in free]
     if len(free) * capacity <= DP_CELL_LIMIT:
-        method, chosen = "dp", _dp_pick(free, costs_q, capacity)
+        native = _native.knapsack(costs_q, [b.utility for b in free], capacity)  # same DP, same tie-break, compiled
+        method, chosen = "dp", ([free[i] for i in native] if native is not None else _dp_pick(free, costs_q, capacity))
     else:
         method, chosen = "greedy", _greedy_pick(free, [max(1, w) for w in costs_q], capacity)
     if capacity == 0:
@@ -168,7 +171,11 @@ def brute_force_utility(blocks: Iterable[Block], budget: int, *, quantum: int = 
 
 
 def fingerprint_of(blocks: Iterable[Block]) -> str:
-    """SHA-256 over ``block_id`` and ``text`` of every block, in order."""
+    """SHA-256 over ``block_id`` and ``text`` of every block, in order (native when the Rust core is loaded)."""
+    blocks = list(blocks)
+    native = _native.sha256_pairs([(b.block_id, b.text) for b in blocks])
+    if native is not None:
+        return native
     digest = hashlib.sha256()
     for block in blocks:
         digest.update(block.block_id.encode("utf-8", "surrogatepass"))

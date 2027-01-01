@@ -1,0 +1,28 @@
+[package]
+name = "cac_core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Native kernels for cache-aware-context: code tokenizer, BM25 inverted index, int8 vector top-k, exact 0/1 knapsack, RRF fusion, SHA-256 prefix fingerprint"
+publish = false
+
+[lib]
+name = "_cac_core"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# abi3-py311: ONE wheel serves Python 3.11 .. 3.14+ (the Hermes runtime is 3.14.9); extension-module: no libpython linking
+pyo3 = { version = "0.22", features = ["extension-module", "abi3-py311"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[tool.maturin]
+# the compiled module lands inside the Python package as cache_aware_context/_cac_core.<abi>.pyd
+module-name = "cache_aware_context._cac_core"
+features = ["pyo3/extension-module"]

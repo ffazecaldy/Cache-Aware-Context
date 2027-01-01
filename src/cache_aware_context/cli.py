@@ -249,7 +249,7 @@ def cmd_search(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({"query": args.query, "mode": mode, "default_mode": engine.default_mode, "chunks": stats["chunks"], "results": [h.to_dict() for h in hits]}, indent=2, ensure_ascii=False))
         return 0
-    print(f"{len(hits)} hit(s) for {args.query!r}  [{mode} · {stats['chunks']} chunks · {stats['embedder']}]")
+    print(f"{len(hits)} hit(s) for {args.query!r}  [{mode} · {stats['chunks']} chunks · {stats['embedder']} · backend {stats['backend']}]")
     print(format_hits(hits) if hits else "(no results)")
     return 0
 

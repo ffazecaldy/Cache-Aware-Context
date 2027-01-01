@@ -26,6 +26,7 @@ from typing import Any
 
 from ..retrieval.chunker import Chunk, Chunker
 from ..retrieval.embedder import Embedder, embedder_from_env
+from .. import _native
 from ..retrieval.hybrid import HybridEngine, SearchHit, default_memory_db_path
 from ..telemetry.store import TelemetryStore
 
@@ -421,7 +422,8 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         with self._lock:
             data = dict(self.counters)
             data.update({"provider": PROVIDER_NAME, "session_id": self._session_id, "agent_context": self._agent_context,
-                         "writes": self._writes, "db": str(self._db_path or default_memory_db_path())})
+                         "writes": self._writes, "db": str(self._db_path or default_memory_db_path()),
+                         "backend": _native.active_backend(), "search_mode": self.search_mode})
             if self._engine is not None:
                 data["engine"] = self._engine.stats()
             return data

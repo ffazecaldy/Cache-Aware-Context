@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from .. import _native
 from ..paths import default_db_path
 from ..retrieval.embedder import HashedNgramEmbedder
 from ..retrieval.hybrid import MODES, HybridEngine, default_memory_db_path
@@ -391,7 +392,7 @@ class MemorySearcher:
                 "text": hit.chunk.text[:600] + ("…" if len(hit.chunk.text) > 600 else ""),
             })
         return {"exists": True, "chunks": engine.stats()["chunks"], "mode": mode, "k": k, "latency_ms": round(latency_ms, 3),
-                "query": query, "results": results}
+                "backend": _native.active_backend(), "default_mode": engine.default_mode, "query": query, "results": results}
 
 
 def change_key(telemetry_db: str | Path | None, memory_db: str | Path | None) -> tuple:
@@ -472,6 +473,8 @@ def control_status(memory_db: str | Path | None = None, config_path: str | Path 
     return {
         **modes,
         "hermes_cli": cli,
+        "native_backend": _native.active_backend(),
+        "native_version": _native.native_version(),
         "hermes_home": str(home),
         "allowed": {target: list(values) for target, values in CONTROL_TARGETS.items()},
         "memory": memory_snapshot(memory_db),

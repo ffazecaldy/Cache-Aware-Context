@@ -30,3 +30,12 @@ dist/
 Thumbs.db
 desktop.ini
 ~$*
+
+# native Rust core build artifacts (PyO3 / maturin)
+target/
+**/target/
+dist/
+*.pyd
+*.so
+*.dll
+Cargo.lock

@@ -15,7 +15,7 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-308%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-312%20passed-2da44f?labelColor=1c2333)](tests/)
 [![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
@@ -225,7 +225,23 @@ hermes config set memory.provider builtin
 | [`docs/BENCHMARKS_PHASE3.md`](docs/BENCHMARKS_PHASE3.md) | Prefix-stable packing vs naive rewriting / sliding window (hit rate, cost, latency, pruned tokens, guardrail accuracy) |
 | [`docs/PHASE1_BASELINE_NOTES.md`](docs/PHASE1_BASELINE_NOTES.md) | Live-telemetry status on GLM-5.4 (z.ai populates cached tokens: ≈97 % hit on a real multi-turn chat) and the exact steps to start the baseline |
 | [`docs/EXTERNAL_AUDIT.md`](docs/EXTERNAL_AUDIT.md) | **Independent audit, no self-grading**: BM25 == `rank-bm25` to `1e-17`; knapsack == brute-force optimum (0/3 000 suboptimal after the fix); int8 vs `float64` cosine; **BEIR scifact** nDCG@10 67.9 (BM25) with 100 % top-10 agreement with the reference; `tiktoken` replay of the engine; the three defects the audit found and fixed |
+| [`docs/BENCHMARKS_RUST.md`](docs/BENCHMARKS_RUST.md) | Native **Rust core** (`crates/cac_core`, PyO3 + maturin, abi3): kernels, build commands, Python vs Rust benchmark table and the honest status of what was measured where |
 | [`AGENTS.md`](AGENTS.md) | Workspace, Git-isolation, public-repo security and zero-framework rules; test and deploy commands |
+
+## Native Rust core (optional accelerator)
+
+`crates/cac_core` compiles the hot paths — code tokenizer, BM25 inverted index, int8 vector top-k, exact 0/1 knapsack, RRF,
+SHA-256 prefix fingerprint — into `cache_aware_context._cac_core` (PyO3, `abi3-py311`: one wheel for Python 3.11 … 3.14+,
+the Hermes 3.14.9 runtime included). The Python classes stay the source of truth (persistence, plugin contract) and mirror
+their state into the compiled engine; **without the wheel everything falls back to pure Python/NumPy with identical
+outputs** (`tests/test_native_parity.py` proves Rust == Python in CI; `cache_aware_context._native.active_backend()`
+reports `"rust"` or `"python"` in the CLI, provider stats and HUD).
+
+```bash
+winget install Rustlang.Rustup            # one line (new shell afterwards) — not required for the pure-Python plugin
+.venv\Scripts\python.exe -m pip install maturin && .venv\Scripts\python.exe -m maturin develop --release
+.venv\Scripts\python.exe -m pytest tests/test_native_parity.py && .venv\Scripts\python.exe benchmarks/bench_rust_vs_python.py
+```
 
 ## External audit (summary)
 
@@ -245,7 +261,7 @@ default mode is now embedder-aware (`bm25` for hashed, `hybrid` for neural embed
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 308 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 312 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 pip install -e .[audit] && .venv/Scripts/python.exe -m pytest tests/test_external_oracles.py   # external oracles (rank-bm25, brute force, float64)
 .venv/Scripts/python.exe benchmarks/bench_external_ir.py      # BEIR scifact with human qrels (cached outside the repo)
 .venv/Scripts/python.exe benchmarks/bench_real_replay.py      # tiktoken cl100k_base replay of the engine

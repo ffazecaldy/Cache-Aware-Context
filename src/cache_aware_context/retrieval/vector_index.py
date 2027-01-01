@@ -17,6 +17,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from .. import _native
+
 INT8_MAX = 127
 _MATMUL_CHUNK = 8192  # rows per int8->int32 matmul chunk (bounds the temporary numpy allocates)
 
@@ -97,6 +99,18 @@ class Int8VectorIndex:
         self._norms = np.zeros(0, dtype=np.float32)
         self._id_rank: np.ndarray | None = np.zeros(0, dtype=np.int64)
         self._dirty: set[str] = set()
+        self._rust = _native.new_vector(self.dim)  # compiled mirror (None without the wheel)
+
+    def _rust_push(self, doc_id: str) -> None:
+        if self._rust is not None:
+            row = self._pos[doc_id]
+            self._rust.add(doc_id, self._codes[row].tobytes(), float(self._scales[row]), float(self._norms[row]))
+
+    def _rust_reset(self) -> None:
+        self._rust = _native.new_vector(self.dim)
+        if self._rust is not None:
+            for doc_id in self._ids:
+                self._rust_push(doc_id)
 
     def _id_rank_now(self) -> np.ndarray:
         if self._id_rank is None or len(self._id_rank) != len(self._ids):
@@ -160,6 +174,9 @@ class Int8VectorIndex:
                 self._pos[doc_id] = start + offset
             self._id_rank = None  # ids changed: recompute lazily on the next search
         self._dirty.update(doc_id for doc_id, _ in occurrences)
+        if self._rust is not None:
+            for doc_id, _ in occurrences:
+                self._rust_push(doc_id)
         return len(occurrences)
 
     def remove(self, doc_id: str) -> bool:
@@ -174,6 +191,8 @@ class Int8VectorIndex:
         self._pos = {d: i for i, d in enumerate(self._ids)}
         self._id_rank = None
         self._dirty.add(doc_id)
+        if self._rust is not None:
+            self._rust.remove(doc_id)
         return True
 
     def clear(self) -> None:
@@ -182,6 +201,7 @@ class Int8VectorIndex:
         self._scales = np.zeros(0, dtype=np.float32)
         self._norms = np.zeros(0, dtype=np.float32)
         self._id_rank = None
+        self._rust_reset()
 
     # -- search ------------------------------------------------------------------------------
 
@@ -193,6 +213,9 @@ class Int8VectorIndex:
         if query.shape[0] != self.dim:
             raise ValueError(f"query must have dim {self.dim}, got {query.shape[0]}")
         q_codes, q_scales, q_norms = quantize(query.reshape(1, -1))
+        if self._rust is not None and self._rust.len() == len(self._ids):  # native path: identical scores/ranking (parity-tested)
+            return [(str(doc_id), float(score)) for doc_id, score in
+                    self._rust.search(q_codes[0].tobytes(), float(q_scales[0]), float(q_norms[0]), k)]
         q32 = q_codes[0].astype(np.int32)
         n = len(self._ids)
         if n <= _MATMUL_CHUNK:
@@ -242,6 +265,7 @@ class Int8VectorIndex:
         self._norms = np.array([row[2] for row in rows], dtype=np.float32)
         self._codes = codes
         self._id_rank = None
+        self._rust_reset()
         return len(rows)
 
 
