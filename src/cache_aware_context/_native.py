@@ -22,11 +22,38 @@ import os
 def _load():
     if os.environ.get("CACHE_AWARE_NATIVE", "1") == "0":
         return None
+    # 1) the normal layout: the extension sits inside the package (mixed maturin project / wheel)
     try:
-        from . import _cac_core as _rust  # type: ignore[attr-defined]  # compiled by maturin, absent in pure-Python installs
+        from . import _cac_core as module  # type: ignore[attr-defined]
+        return module
     except ImportError:
-        return None
-    return _rust
+        pass
+    # 2) editable installs: maturin drops the compiled module either into site-packages (as `cache_aware_context/_cac_core*.pyd`
+    #    or, for pure-Rust projects, as the top-level `_cac_core/_cac_core*.pyd`) or next to the sources — load it explicitly.
+    import glob
+    import importlib.util
+    import site
+    import sys
+
+    name = "cache_aware_context._cac_core"
+    roots = [os.path.dirname(__file__), sys.prefix] + [p for p in site.getsitepackages() if p]
+    candidates: list[str] = []
+    for root in roots:
+        candidates += glob.glob(os.path.join(root, "cache_aware_context", "_cac_core*.pyd"))
+        candidates += glob.glob(os.path.join(root, "cache_aware_context", "_cac_core*.so"))
+        candidates += glob.glob(os.path.join(root, "_cac_core", "_cac_core*.pyd"))  # pure-Rust maturin layout
+    for path in candidates:
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is None or spec.loader is None:
+                continue
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            return module
+        except (ImportError, OSError, AttributeError):
+            continue
+    return None
 
 
 rust = _load()

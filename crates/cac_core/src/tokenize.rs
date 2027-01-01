@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use pyo3::prelude::*;
 
 const STOPWORDS: &str = "a an the and or of to in on at by for with from as is are be this that these those it its into than then there here was were will would can could should have has had do does did not no yes you your we they he she i me my our us them their but so if else while";
-const CODE_KEYWORDS: &str = "false none true and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self cls const let var new this typeof instanceof of export import default extends constructor null undefined function return switch case catch throw try finally do void enum interface type implements fn pub struct impl use mod match where trait mut ref move unsafe dyn loop func package go chan defer map range select throws throw static public private protected virtual override namespace using template typename union extern inline signed unsigned long short int float double char bool auto register volatile goto sizeof select insert update delete join inner left right outer on group order having limit offset values set create drop alter table index view distinct union all echo exit then fi done case esac local export source alias unset trap read test";
+const CODE_KEYWORDS: &str = "false none true and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self cls const let var new this typeof instanceof of export import default extends constructor null undefined function return switch case catch throw try finally do void enum interface type implements fn pub struct impl use mod match where trait mut ref move unsafe dyn loop func package go chan defer map range select throws throw static public private protected virtual override namespace using template typename union extern inline signed unsigned long short int float double char bool auto register volatile goto sizeof select insert update delete join inner left right outer on group order having limit offset values set create drop alter table index view distinct union all echo exit between exists like then fi done case esac local export source alias unset trap read test";
 
 fn word_set(text: &'static str) -> HashSet<&'static str> {
     text.split_whitespace().collect()
@@ -137,6 +137,6 @@ mod tests {
     #[test]
     fn tokenizes_code_mode() {
         assert_eq!(tokenize_code("def readFile(path): return self.cache[path]"),
-                   vec!["def", "read", "file", "path", "return", "self", "cache", "path"]);
+                   vec!["def", "readfile", "read", "file", "path", "return", "self", "cache", "path"]);  // whole identifier first, then its parts — exactly like the Python tokenizer
     }
 }

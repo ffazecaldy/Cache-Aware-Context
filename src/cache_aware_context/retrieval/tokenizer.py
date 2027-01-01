@@ -85,7 +85,7 @@ class Tokenizer:
         mode = mode or self.mode
         if mode not in (MODE_CODE, MODE_TEXT):
             raise ValueError(f"mode must be '{MODE_CODE}' or '{MODE_TEXT}', got {mode!r}")
-        if mode == MODE_CODE and _native.rust is not None:  # zero-regex native splitter, parity-tested
+        if mode == MODE_CODE and _native.rust is not None and self.stopwords == ENGLISH_STOPWORDS:  # zero-regex native splitter, parity-tested (built-in stopword list only)
             return _native.tokenize_code(text)
         out: list[str] = []
         for raw in _TOKEN.findall(text):

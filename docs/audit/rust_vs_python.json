@@ -1,0 +1,62 @@
+{
+  "python": {
+    "10000": {
+      "bm25_build_s": 10.614,
+      "embed_s": 23.251,
+      "vector_build_s": 0.031,
+      "bm25_p50_ms": 7.7057,
+      "bm25_p95_ms": 18.3002,
+      "vector_p50_ms": 5.5722,
+      "vector_p95_ms": 5.9195,
+      "hybrid_p50_ms": 13.7404,
+      "hybrid_p95_ms": 20.8744,
+      "tokenize_p50_ms": 1.0651,
+      "tokenize_p95_ms": 1.8259,
+      "knapsack_300x18k_ms": 163.473
+    },
+    "50000": {
+      "bm25_build_s": 64.772,
+      "embed_s": 133.015,
+      "vector_build_s": 0.234,
+      "bm25_p50_ms": 57.7762,
+      "bm25_p95_ms": 122.5505,
+      "vector_p50_ms": 29.082,
+      "vector_p95_ms": 32.4719,
+      "hybrid_p50_ms": 89.452,
+      "hybrid_p95_ms": 152.9713,
+      "tokenize_p50_ms": 1.0618,
+      "tokenize_p95_ms": 1.778,
+      "knapsack_300x18k_ms": 167.77
+    }
+  },
+  "rust": {
+    "10000": {
+      "bm25_build_s": 6.519,
+      "embed_s": 17.801,
+      "vector_build_s": 0.088,
+      "bm25_p50_ms": 3.1694,
+      "bm25_p95_ms": 10.5425,
+      "vector_p50_ms": 1.321,
+      "vector_p95_ms": 1.5239,
+      "hybrid_p50_ms": 3.8215,
+      "hybrid_p95_ms": 11.7136,
+      "tokenize_p50_ms": 0.2379,
+      "tokenize_p95_ms": 0.3944,
+      "knapsack_300x18k_ms": 8.136
+    },
+    "50000": {
+      "bm25_build_s": 43.872,
+      "embed_s": 99.835,
+      "vector_build_s": 0.487,
+      "bm25_p50_ms": 27.3474,
+      "bm25_p95_ms": 84.1915,
+      "vector_p50_ms": 6.4622,
+      "vector_p95_ms": 6.7142,
+      "hybrid_p50_ms": 33.9205,
+      "hybrid_p95_ms": 91.7408,
+      "tokenize_p50_ms": 0.3071,
+      "tokenize_p95_ms": 0.629,
+      "knapsack_300x18k_ms": 9.175
+    }
+  }
+}

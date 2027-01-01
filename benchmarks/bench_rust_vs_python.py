@@ -115,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
                 env = {**os.environ, "CACHE_AWARE_NATIVE": "0" if backend == "python" else "1"}
                 proc = subprocess.run([sys.executable, __file__, "--sizes", str(size), "--backend", backend, "--out", "-"], capture_output=True, text=True, env=env, check=True)
                 rows[backend][size] = json.loads(proc.stdout)[backend][str(size)]
+    if args.out == "-":  # machine-readable child run (the parent parses stdout)
+        print(json.dumps(rows))
+        return 0
     metrics = ["tokenize_p50_ms", "bm25_build_s", "bm25_p50_ms", "bm25_p95_ms", "vector_build_s", "vector_p50_ms", "hybrid_p50_ms", "knapsack_300x18k_ms"]
     print("\n| Metric | " + " | ".join(f"{b} @ {s:,}" for s in sizes for b in backends) + " |\n|---|" + "---|" * (len(sizes) * len(backends)))
     for metric in metrics:
@@ -137,8 +140,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.out and args.out != "-":
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
-    if args.out == "-":
-        print(json.dumps(rows))
     return 0
 
 

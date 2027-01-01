@@ -25,7 +25,7 @@ from hypothesis import strategies as st  # noqa: E402
 from cache_aware_context.packer.prefix_packer import Block, fingerprint_of, knapsack_select  # noqa: E402
 from cache_aware_context.retrieval.bm25 import BM25Index  # noqa: E402
 from cache_aware_context.retrieval.hybrid import rrf_fuse  # noqa: E402
-from cache_aware_context.retrieval.tokenizer import Tokenizer  # noqa: E402
+from cache_aware_context.retrieval.tokenizer import CODE_KEYWORDS, ENGLISH_STOPWORDS, Tokenizer  # noqa: E402
 from cache_aware_context.retrieval.vector_index import Int8VectorIndex, quantize  # noqa: E402
 
 rust = _native.rust
@@ -45,6 +45,22 @@ def test_backend_is_rust_when_the_wheel_is_present():
 def test_tokenize_code_matches_the_python_tokenizer(parts):
     text = " , ".join(parts) + "\n\tdef x(): pass"
     assert rust.tokenize_code(text) == Tokenizer(mode="code").tokenize(text)
+
+
+def test_tokenize_code_matches_python_on_stopwords_and_keywords():
+    """Identifiers made only of stop/keyword letters never hit these; the lists must still be identical."""
+    text = "SELECT as or if and not in is like between exists the and of to self def return class while NULL True False None it its"
+    assert rust.tokenize_code(text) == Tokenizer(mode="code").tokenize(text)
+    assert rust.tokenize_code(text) == [t for t in text.lower().split() if t not in ENGLISH_STOPWORDS or t in CODE_KEYWORDS]
+
+
+def test_custom_stopwords_bypass_the_native_tokenizer():
+    """A custom / disabled stopword list is a Python-only feature: it must still be honoured with the wheel installed."""
+    text = "def readFile(path): return the value"
+    plain = Tokenizer(mode="code", stopwords=[]).tokenize(text)
+    assert plain == ["def", "readfile", "read", "file", "path", "return", "the", "value"]   # nothing dropped
+    custom = Tokenizer(mode="code", stopwords=["path"]).tokenize(text)
+    assert "path" not in custom and "return" in custom
 
 
 # -- BM25 -------------------------------------------------------------------------------------------------
