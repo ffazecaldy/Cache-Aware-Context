@@ -70,7 +70,10 @@ MEMORY_SEARCH_MAX_QUERY = 500
 ASSET_ALLOWLIST = {
     "app-icon.ico": ("app-icon.ico", "image/x-icon"),
     "app-icon.png": ("app-icon.png", "image/png"),
+    "three.min.js": ("vendor/three.min.js", "text/javascript; charset=utf-8"),   # vendored three.js r160 (MIT), offline HUD
 }
+#: Metrics-only JSON written by the external audit benchmarks (never datasets); served to the HUD's audit panel.
+AUDIT_FILES = {"external_ir": "external_ir.json", "replay": "replay.json"}
 
 
 class HermesCliUnavailable(RuntimeError):
@@ -305,17 +308,40 @@ def parse_interval(query: str | None) -> float:
 
 # -- static assets (strict allowlist, no path traversal) --------------------------------------------------
 
+def _repo_dirs() -> list[Path]:
+    """The repository root(s) this package may read docs from: found upward from the package dir, then the cwd."""
+    dirs = [parent for parent in Path(__file__).resolve().parents if (parent / "pyproject.toml").is_file()]
+    dirs.append(Path.cwd())
+    return dirs
+
+
 def resolve_asset(name: str) -> Path | None:
-    """Locate an allowlisted asset: ``<repo>/docs/assets`` found upward from the package, else ``<cwd>/docs/assets``."""
+    """Locate an allowlisted asset: ``<repo>/docs/assets`` found upward from the package, else ``<cwd>/docs/assets``;
+    vendored static files (``vendor/…``) resolve inside the package's own static dir."""
     if name not in ASSET_ALLOWLIST:
         return None
     file_name = ASSET_ALLOWLIST[name][0]
-    candidates: list[Path] = []
-    for parent in Path(__file__).resolve().parents:
-        candidates.append(parent / "docs" / "assets" / file_name)
-    candidates.append(Path.cwd() / "docs" / "assets" / file_name)
-    candidates.append(STATIC_DIR / file_name)
+    if file_name.startswith("vendor/"):
+        path = STATIC_DIR / file_name
+        return path if path.is_file() else None
+    candidates: list[Path] = [root / "docs" / "assets" / file_name for root in _repo_dirs()]
     return next((path for path in candidates if path.is_file()), None)
+
+
+def audit_summary() -> dict[str, Any]:
+    """Metrics-only external audit summary (``docs/audit/*.json``): what the HUD's audit panel shows."""
+    out: dict[str, Any] = {"available": False}
+    for key, file_name in AUDIT_FILES.items():
+        for root in _repo_dirs():
+            path = root / "docs" / "audit" / file_name
+            if path.is_file():
+                try:
+                    out[key] = json.loads(path.read_text(encoding="utf-8"))
+                    out["available"] = True
+                except (OSError, ValueError):
+                    pass
+                break
+    return out
 
 
 # -- read-only hybrid memory search (HUD "Live Index Search") ---------------------------------------------
@@ -595,6 +621,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._asset("app-icon.ico")
         elif path.startswith("/assets/"):
             self._asset(path[len("/assets/"):])
+        elif path.startswith("/vendor/"):
+            self._asset(path[len("/vendor/"):])
+        elif path == "/api/audit/summary":
+            self._send_json({"ok": True, **audit_summary()})
         else:
             self._send(b"not found", "text/plain; charset=utf-8", status=404)
 
@@ -667,7 +697,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "public, max-age=3600")  # the icon changes only with a release
+        self.send_header("Cache-Control", "public, max-age=86400")  # vendored files change only with a release
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)

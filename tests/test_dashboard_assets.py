@@ -48,14 +48,14 @@ def _memory_db(tmp_path):
 def test_favicon_and_assets_are_served_from_the_allowlist(tmp_path):
     with _live(_seed(tmp_path), tmp_path / "nomem.db") as server:
         status, headers, body = _get(server.url + "favicon.ico")
-        assert status == 200 and headers["Content-Type"] == "image/x-icon" and headers["Cache-Control"].startswith("public, max-age=3600")
+        assert status == 200 and headers["Content-Type"] == "image/x-icon" and headers["Cache-Control"].startswith("public, max-age=86400")
         frames = parse_ico(body)
         assert [f["size"] for f in frames] == sorted(ICO_SIZES, reverse=True) and all(f["format"] == "png" and f["bpp"] == 32 for f in frames)
         assert len(body) < 150 * 1024  # compact
         status, headers, body = _get(server.url + "assets/app-icon.png")
         assert status == 200 and headers["Content-Type"] == "image/png" and png_size(body) == (512, 512) and len(body) < 300 * 1024
         assert resolve_asset("app-icon.ico").name == "app-icon.ico" and resolve_asset("index.html") is None
-        assert set(ASSET_ALLOWLIST) == {"app-icon.ico", "app-icon.png"}
+        assert set(ASSET_ALLOWLIST) == {"app-icon.ico", "app-icon.png", "three.min.js"}
         # the HUD page references both
         _, _, html = _get(server.url)
         assert b'<link rel="icon" href="/favicon.ico">' in html and b'src="/assets/app-icon.png"' in html

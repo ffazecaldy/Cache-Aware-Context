@@ -42,13 +42,39 @@ def test_hud_html_has_3d_stack_honest_charts_and_mask_default_off(tmp_path):
     with _live(_seed(tmp_path), tmp_path / "m.db") as server:
         status, _, body = _get(server.url)
     html = body.decode("utf-8")
-    for needle in ('class="layer prefix" data-layer="prefix"', 'data-layer="suffix"', 'data-layer="headroom"', 'data-layer="pruned"',
-                   'id="stackView"', 'data-v="flat"', 'rotateX(56deg) rotateZ(-36deg)', 'id="latencyMode"', 'API Latency (s)', 'Pack Overhead (ms)',
-                   'id="drawerBtn"', 'Engine &amp; Controls', '/api/control/import-hermes', 'id="maskBtn"', 'Cache Misses (&lt;50%)'.replace('&lt;', '<'),
-                   'prefers-reduced-motion', 'requestAnimationFrame', 'font-variant-numeric:tabular-nums'):
+    # HUD v4: WebGL landscape (vendored three.js), studio glass bento cards, deep dive, controls drawer, honest numbers
+    for needle in ('<script src="/vendor/three.min.js"></script>', 'id="gl"', 'id="callout"', 'id="viewMode"', 'data-v="landscape"', 'data-v="anatomy"',
+                   'id="themeSeg"', 'data-t="light"', 'data-t="dark"', 'id="caps"', 'id="ringLock"', 'id="ringHit"', 'id="ringInt8"', 'id="spectrum"',
+                   'id="matrix"', 'id="deep"', 'data-tab="audit"', 'id="drawerBtn"', 'Engine &amp; Controls', '/api/control/import-hermes', '/api/audit/summary',
+                   'id="maskBtn"', 'Misses &lt;50%'.replace('&lt;', '<'), 'prefers-reduced-motion', 'requestAnimationFrame', 'font-variant-numeric:tabular-nums', 'new THREE.WebGLRenderer'):
         assert needle in html, needle
     assert "localStorage.getItem('cac-hud-mask')" not in html and "cac-hud-mask" not in html   # Mask IDs always starts OFF
-    assert "innerHTML" not in html
+    assert "innerHTML" not in html and "cdn.jsdelivr" not in html and "unpkg.com" not in html   # offline: nothing loaded from a CDN
+
+
+def test_vendored_three_js_and_audit_summary_are_served(tmp_path):
+    from cache_aware_context.dashboard import audit_summary, resolve_asset
+
+    assert resolve_asset("three.min.js") is not None and resolve_asset("three.min.js").name == "three.min.js"
+    with _live(_seed(tmp_path), tmp_path / "m.db") as server:
+        status, headers, body = _get(server.url + "vendor/three.min.js")
+        assert status == 200 and headers["Content-Type"].startswith("text/javascript") and b"THREE" in body and b"WebGLRenderer" in body
+        assert b"console.warn(" not in body[:400]   # the UMD deprecation notice was stripped
+        assert len(body) < 800_000
+        import http.client, urllib.parse
+        u = urllib.parse.urlsplit(server.url)
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5); conn.request("GET", "/vendor/../../AGENTS.md")   # raw path: no client-side normalisation
+        assert conn.getresponse().status == 404; conn.close()
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5); conn.request("GET", "/vendor/LICENSE.three.txt")
+        assert conn.getresponse().status == 404; conn.close()   # only the allowlisted file is reachable
+        status, _, body = _get(server.url + "api/audit/summary")
+        data = json.loads(body)
+        assert data["ok"] is True and "available" in data
+        if data["available"]:   # the committed metrics-only audit files
+            assert set(data) >= {"external_ir", "replay"} and "metrics" in data["external_ir"] and "scifact" == data["external_ir"]["dataset"]
+    summary = audit_summary()
+    if summary["available"]:
+        assert summary["external_ir"]["metrics"]["rank_bm25"]["nDCG@10"] == summary["external_ir"]["metrics"]["bm25_okapi"]["nDCG@10"]  # external parity, in the HUD too
 
 
 def test_api_call_window_is_ordered_by_time_so_live_rows_survive_a_history_import(tmp_path):

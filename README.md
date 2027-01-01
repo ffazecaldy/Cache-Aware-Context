@@ -15,7 +15,7 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-312%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-313%20passed-2da44f?labelColor=1c2333)](tests/)
 [![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
@@ -129,35 +129,37 @@ on injected tool-call loops.
 
 ## Live observability HUD + control center
 
-`cache-aware-context dashboard --open` (or the Desktop shortcut) serves a single-file dark HUD on **127.0.0.1 only**:
-stdlib HTTP server, SQLite opened read-only, Server-Sent Events that push only when the DBs change, and a per-process
-CSRF token with strict loopback `Host`/`Origin` checks on every `POST`. The design follows the restraint of Linear / Vercel
-Observability: a layered charcoal surface system (`#08090C` canvas, hairline borders with a top specular edge), crisp
-off-white tabular numbers, colour reserved for small semantic pills, a cursor-tracking spotlight on the hero cards, spring
-easing (`cubic-bezier(.16,1,.3,1)`) for the drawer, tab underline and row expansion, 350 ms numeric tweening on live KPI
-updates, a pulse ring on the live dot — all disabled under `prefers-reduced-motion`. Numbers are human-formatted
-everywhere (`34.8M` tokens with the exact integer on hover, `$39.68 saved`, `22.3 ms` / `9.8s`, `19.6 MB`).
+`cache-aware-context dashboard --open` (or the Desktop shortcut) serves the HUD on **127.0.0.1 only**: stdlib HTTP
+server, SQLite opened read-only, Server-Sent Events that push only when the DBs change, a per-process CSRF token with strict
+loopback `Host`/`Origin` checks on every `POST`, and **zero CDNs** (three.js r160 is vendored under `/vendor/`, 100 % offline).
 
-- **One 54 px glass top bar**: `● Live · 2s` pill (never the word twice), session dropdown with clean dates, call counts
-  and `live` / `history` badges, `1s / 2s / 5s / Pause` cadence, **Engine & Controls** (slide-over drawer with blur:
-  `context.engine`, `memory.provider`, Restart Gateway, **Import Hermes History**, read-only data-source status),
-  **Mask IDs** (off by default, amber when on), Copy Report, Power Off.
-- **Four hero cards with `(i)` tooltips**: Prompt Cache Hit (`92.1%`, `+340.8M cached`, `370M prompt · 2 misses`),
-  Estimated Savings (`74.5% saved`, `$388.47 saved`, `$133.32 actual vs $521.79 naive` — one USD model for % and $),
-  Engine Overhead (`22.3 ms` p50, `p95 35.3 ms · 1.97% of API latency`), DAG Pruning & Guardrails.
-- **Interactive 3D isometric Context Stack** (pure CSS `perspective(900px) rotateX(56deg) rotateZ(-36deg)`): an emerald
-  base slab for Zone A (lock badge + 8-char fingerprint, thickness ∝ prefix share), violet slices for the Zone B knapsack
-  suffix that glow when a repack happens, a dashed headroom slab for the free budget and a floating amber micro-slab for
-  DAG pruning / int8 memory compression. Mouse parallax is bounded to ±5°; hovering or focusing a slab lifts it 12 px
-  along Z and highlights its row in the architectural breakdown (tokens, % of budget, stability, kept/dropped). A
-  `Flat / 3D` toggle switches back to a linear bar.
-- **Honest SVG charts** with real Y-axes (`100% / 50% / 0%`), an emerald area gradient, red cache-miss markers, a
-  snapping crosshair with a floating tooltip, and a segmented `API Latency (s)` | `Pack Overhead (ms)` toggle — never two
-  scales hidden in one plot — each with a dashed p50 reference line.
-- **High-signal activity table**: sliding tab underline, quick filters (`All` / `Cache Misses (<50%)` / `Slow (>15s)` and
-  `All` / `Repacked` / `Pruned` / `Guardrails`), semantic badges (`MISS`, `REPACK`, `PRUNED`, `GUARD`, `HISTORY`), animated
-  row expansion for the inspector, and the read-only *Live Index Search* (Hybrid RRF / BM25 / Int8 Vector, per-source score
-  bars) inside the Hybrid Memory tab. The browser tab title mirrors live health (`92.1% · LOCKED · Cache-Aware HUD`).
+![Cache-Aware HUD v4 — WebGL landscape in Studio Light (synthetic demo data)](docs/assets/hud-preview.png)
+
+- **WebGL 3D "Cache-Aware Landscape"** (three.js r160, soft shadows, ACES tone mapping): every recent API call is a
+  chamfered prism on a horizon-fading grid — height ∝ prompt tokens, colour = cache efficiency (sky-blue / emerald ≥ 90 %,
+  amber 50–90 %, coral < 50 %) — with a bright specular top cap. Drag to orbit, wheel to zoom, gentle mouse parallax;
+  hovering a prism lifts it and shows a projected glass callout (`session · 98.5 % hit · 415.7K tok · 2.2s`) and highlights
+  its capsule in the *Recent Calls Pulse* card (and vice-versa). **Landscape | Anatomy** morphs the same prisms into the
+  context anatomy: emerald Zone A prefix cluster, translucent sky/violet Zone B knapsack suffix, low amber pruned
+  dead-ends, crystalline violet hybrid-memory spires. When WebGL is unavailable the cards still show every metric.
+- **Studio Light (default) / Obsidian Dark** with a one-click toggle (remembered): soft horizon gradient and sky lighting,
+  or deep navy-black with rim-lit prisms; glassmorphism everywhere (frosted top bar, bento cards, slide-over drawer).
+- **Floating glass controls** over the horizon: `● Live · 2s`, session dropdown (dates, call counts, `live` / `history`),
+  `Landscape | Anatomy`, `Light | Dark`, `1s / 2s / 5s / Pause`, a `Rust core` / `Python` backend badge, **Controls**
+  (engine & provider switching, Restart Gateway, Import Hermes History, read-only source status), **Mask IDs** (off by
+  default, amber when on), Copy Report, Power Off. Keyboard: `1`–`4` tabs, `/` search, `M` mask, `P` pause, `Esc` close.
+- **Four bento cards**: *Cache Efficiency* (big hit %, mini-pill distribution of the last 12 calls, three SVG rings — prefix
+  lock, cache hit, int8 compression), *Recent Calls Pulse* (`18 of 24` calls ≥ 90 % + one capsule per call: height ∝ tokens,
+  colour by class; hover → prism, click → inspect), *Cost & Savings* (one USD model for % and `$ saved`, a coral→emerald
+  cost spectrum with triangular pointers for actual vs naive, engine-overhead line), *Context & Memory Matrix* (`Tok | %`
+  toggle, three 50-dot matrices for Zone A / Zone B / pruned-memory).
+- **Collapsible Deep Dive**: sliding tab underline across *API Calls* (filters `All` / `Misses <50%` / `Slow >15s`,
+  `MISS` `SLOW` `HISTORY` `HIT` badges, animated row inspector), *Context Packing & DAG* (`LOCK` `REPACK` `PRUNED` `GUARD`),
+  *Hybrid Memory* (retrieval log + read-only Live Index Search with per-source RRF bars) and *External Audit* (the BEIR
+  scifact table and the tiktoken replay shipped in `docs/audit/`, served by `/api/audit/summary`). Numbers are
+  human-formatted everywhere (`34.8M` with the exact integer on hover, `$39.68 saved`, `22.3 ms` / `9.8s`); all motion is
+  spring-eased (`cubic-bezier(.16,1,.3,1)`) and disabled under `prefers-reduced-motion`; the tab title mirrors live health
+  (`92.1% · LOCKED · Cache-Aware HUD`).
 
 ```bash
 cache-aware-context install-shortcut          # Windows: "Cache-Aware Context HUD.lnk" on the Desktop (with the app icon)
@@ -261,7 +263,7 @@ default mode is now embedder-aware (`bm25` for hashed, `hybrid` for neural embed
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 312 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 313 tests — payloads shaped like the real Hermes contract + repo hygiene guard
 pip install -e .[audit] && .venv/Scripts/python.exe -m pytest tests/test_external_oracles.py   # external oracles (rank-bm25, brute force, float64)
 .venv/Scripts/python.exe benchmarks/bench_external_ir.py      # BEIR scifact with human qrels (cached outside the repo)
 .venv/Scripts/python.exe benchmarks/bench_real_replay.py      # tiktoken cl100k_base replay of the engine
