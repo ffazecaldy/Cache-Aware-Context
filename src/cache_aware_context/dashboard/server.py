@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -608,7 +609,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if path == "/":
             self._send(self.server.render_index().encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/snapshot":
-            self._send_json(self.server.snapshot())
+            self._snapshot_with_etag(self.headers.get("If-None-Match"))
         elif path == "/api/stream":
             self._stream(parse_interval(query))
         elif path in ("/healthz", "/api/health"):
@@ -732,6 +733,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def _send_json(self, payload: Any, status: int = 200, no_store: bool = True) -> None:
         self._send(json.dumps(payload, default=str).encode("utf-8"), "application/json; charset=utf-8", status, no_store)
 
+    def _snapshot_with_etag(self, if_none_match: str | None) -> None:
+        """Versioned snapshot: the cheap change key decides, the (cached) ETag makes an unchanged DB a bodiless 304."""
+        etag, body = self.server.snapshot_versioned()
+        if if_none_match and etag in {tag.strip() for tag in if_none_match.split(",")}:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("ETag", etag)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _stream(self, interval_s: float = STREAM_INTERVAL_DEFAULT_S) -> None:
         """SSE: a snapshot whenever either DB changes (checked every ``interval_s``, clamped server-side), heartbeat every 15 s,
         clean close on shutdown. Both DBs are re-probed each tick, so a DB created or migrated while the HUD runs shows up
@@ -749,8 +769,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 key = self.server.change_key()
                 if key != last_key:
                     last_key = key
-                    payload = json.dumps(self.server.snapshot(), default=str)
-                    self.wfile.write(f"event: snapshot\ndata: {payload}\n\n".encode("utf-8"))
+                    _, payload = self.server.snapshot_versioned()   # serialised once per change, shared with GET
+                    self.wfile.write(b"event: snapshot\ndata: " + payload + b"\n\n")
                     self.wfile.flush()
                 if time.monotonic() - last_heartbeat >= self.server.heartbeat_s:
                     last_heartbeat = time.monotonic()
@@ -801,8 +821,23 @@ class DashboardServer(ThreadingHTTPServer):
         return self.index_template.replace(TOKEN_PLACEHOLDER, self.token)
 
     def snapshot(self) -> dict[str, Any]:
+        """Full snapshot (unconditional) — kept for the CLI/tests."""
         with self._lock:
             return build_snapshot(self.telemetry_db, self.memory_db, include_control=True, config_path=self.config_path)
+
+    def snapshot_versioned(self) -> tuple[str, bytes]:
+        """``(etag, json_bytes)`` for the CURRENT change key. The key (two PRAGMA-based probes) is read first; the snapshot
+        is built and serialised only when the key changed, so an idle DB costs no JSON work on either GET or SSE."""
+        with self._lock:
+            key = self.change_key()
+            cached = getattr(self, "_snapshot_cache", None)
+            if cached is not None and cached[0] == key:
+                return cached[1], cached[2]
+            payload = json.dumps(build_snapshot(self.telemetry_db, self.memory_db, include_control=True, config_path=self.config_path),
+                                 default=str).encode("utf-8")
+            etag = '"' + hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:24] + '"'
+            self._snapshot_cache = (key, etag, payload)
+            return etag, payload
 
     def control_status(self) -> dict[str, Any]:
         with self._lock:

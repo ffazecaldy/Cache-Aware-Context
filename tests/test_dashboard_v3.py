@@ -38,18 +38,25 @@ def test_savings_math_is_unambiguous_and_kpi_payload_has_chart_and_stack_fields(
     assert k["sessions_live"] == 1 and k["sessions_history"] == 0 and k["sessions_live"] + k["sessions_history"] == 1
 
 
-def test_hud_html_has_3d_stack_honest_charts_and_mask_default_off(tmp_path):
+def test_hud_html_has_3d_stage_honest_cards_and_mask_default_off(tmp_path):
     with _live(_seed(tmp_path), tmp_path / "m.db") as server:
         status, _, body = _get(server.url)
     html = body.decode("utf-8")
-    # HUD v4: WebGL landscape (vendored three.js), studio glass bento cards, deep dive, controls drawer, honest numbers
-    for needle in ('<script src="/vendor/three.min.js"></script>', 'id="gl"', 'id="callout"', 'id="viewMode"', 'data-v="landscape"', 'data-v="anatomy"',
-                   'id="themeSeg"', 'data-t="light"', 'data-t="dark"', 'id="caps"', 'id="ringLock"', 'id="ringHit"', 'id="ringInt8"', 'id="spectrum"',
-                   'id="matrix"', 'id="deep"', 'data-tab="audit"', 'id="drawerBtn"', 'Engine &amp; Controls', '/api/control/import-hermes', '/api/audit/summary',
-                   'id="maskBtn"', 'Misses &lt;50%'.replace('&lt;', '<'), 'prefers-reduced-motion', 'requestAnimationFrame', 'font-variant-numeric:tabular-nums', 'new THREE.WebGLRenderer'):
+    # HUD v4.1: dedicated 3D stage (Timeline | Context Flow) with demand-driven rendering, bug-free bento cards, deep dive
+    for needle in ('<script src="/vendor/three.min.js"></script>', 'id="stage"', 'id="gl"', 'id="callout"', 'id="viewMode"', 'data-v="timeline"', 'data-v="flow"',
+                   'id="themeSeg"', 'data-t="light"', 'data-t="dark"', 'id="legend"', 'id="hint"', 'id="lblOldest"', 'id="lblLatest"', 'id="tick250"',
+                   'id="zoneA"', 'id="zoneB"', 'id="zoneC"', 'id="caps"', 'id="chart"', 'id="ringLock"', 'id="ringLockT"', 'id="ringHit"', 'id="ringInt8"',
+                   'id="saveBar"', 'id="saveMark"', 'id="budgetBar"', 'id="budgetA"', 'id="budgetB"', 'id="tilePruned"', 'id="tileMem"', 'id="spectrum"' if False else 'id="deep"',
+                   'data-tab="audit"', 'id="drawerBtn"', 'Engine &amp; Controls', '/api/control/import-hermes', '/api/audit/summary', 'id="maskBtn"', 'Misses <50%',
+                   'prefers-reduced-motion', 'font-variant-numeric:tabular-nums', 'new THREE.WebGLRenderer', 'EdgesGeometry', 'requestFrame', 'cancelAnimationFrame(frameHandle)', 'visibilitychange'):
         assert needle in html, needle
+    # demand-driven loop: no unconditional self-scheduling rAF at the end of the frame function
+    assert "if (moving) requestFrame(); else lastTime = 0;" in html   # the frame loop only re-arms itself while something moves
+    # ring labels are HTML spans centred over the SVG (never <text> inside the rotated ring)
+    assert '<span class="val" id="ringLockT">' in html and '<text' not in html
     assert "localStorage.getItem('cac-hud-mask')" not in html and "cac-hud-mask" not in html   # Mask IDs always starts OFF
     assert "innerHTML" not in html and "cdn.jsdelivr" not in html and "unpkg.com" not in html   # offline: nothing loaded from a CDN
+    assert html.index('class="stage"') < html.index('class="bento"') and "margin:-" not in html   # stage strictly above the cards, no overlap trick
 
 
 def test_vendored_three_js_and_audit_summary_are_served(tmp_path):

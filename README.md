@@ -133,19 +133,23 @@ on injected tool-call loops.
 server, SQLite opened read-only, Server-Sent Events that push only when the DBs change, a per-process CSRF token with strict
 loopback `Host`/`Origin` checks on every `POST`, and **zero CDNs** (three.js r160 is vendored under `/vendor/`, 100 % offline).
 
-![Cache-Aware HUD v4 — WebGL landscape in Studio Light (synthetic demo data)](docs/assets/hud-preview.png)
+![Cache-Aware HUD — WebGL Timeline in Studio Light, 1920×1080 (synthetic demo data)](docs/assets/hud-preview.png)
 
-- **WebGL 3D "Cache-Aware Landscape"** (three.js r160, soft shadows, ACES tone mapping): every recent API call is a
-  chamfered prism on a horizon-fading grid — height ∝ prompt tokens, colour = cache efficiency (sky-blue / emerald ≥ 90 %,
-  amber 50–90 %, coral < 50 %) — with a bright specular top cap. Drag to orbit, wheel to zoom, gentle mouse parallax;
-  hovering a prism lifts it and shows a projected glass callout (`session · 98.5 % hit · 415.7K tok · 2.2s`) and highlights
-  its capsule in the *Recent Calls Pulse* card (and vice-versa). **Landscape | Anatomy** morphs the same prisms into the
-  context anatomy: emerald Zone A prefix cluster, translucent sky/violet Zone B knapsack suffix, low amber pruned
-  dead-ends, crystalline violet hybrid-memory spires. When WebGL is unavailable the cards still show every metric.
+- **WebGL 3D stage** (three.js r160, vendored; satin PBR materials with hairline `EdgesGeometry` outlines, soft shadows, fog)
+  with two views that answer one question each. **Timeline** — the latest 32 API calls as slim stacked prisms in strict
+  chronological left → right order: the cool emerald/teal base is cached prompt tokens, the thin amber cap is uncached
+  tokens, a full coral column is a cache miss; floor labels `Oldest` / `Latest`, reference ticks (`0K`, `250K`, `500K`), a
+  legend pill and a glass callout anchored above the latest (or hovered / clicked) call. **Context Flow** — the current pack as
+  a three-stage diorama (Zone A locked-prefix monolith · Zone B knapsack plate stack · pruned & int8 memory module) with
+  placards projected on the floor in front of each zone. Drag to orbit, scroll to zoom, hover / click to inspect.
+- **Demand-driven rendering (0 % idle GPU):** frames are produced only while the camera moves, a tween settles (~0.5 s after
+  an SSE update) or the pointer hovers something; the loop pauses as soon as motion settles and whenever the tab is hidden.
+  The server mirrors this: `/api/snapshot` is versioned (ETag from the cheap change key, `304` when unchanged) and the SSE
+  stream serialises a payload only when the DB rows actually changed.
 - **Studio Light (default) / Obsidian Dark** with a one-click toggle (remembered): soft horizon gradient and sky lighting,
   or deep navy-black with rim-lit prisms; glassmorphism everywhere (frosted top bar, bento cards, slide-over drawer).
 - **Floating glass controls** over the horizon: `● Live · 2s`, session dropdown (dates, call counts, `live` / `history`),
-  `Landscape | Anatomy`, `Light | Dark`, `1s / 2s / 5s / Pause`, a `Rust core` / `Python` backend badge, **Controls**
+  `Timeline | Context Flow`, `Light | Dark`, `1s / 2s / 5s / Pause`, a `Rust core` / `Python` backend badge, **Controls**
   (engine & provider switching, Restart Gateway, Import Hermes History, read-only source status), **Mask IDs** (off by
   default, amber when on), Copy Report, Power Off. Keyboard: `1`–`4` tabs, `/` search, `M` mask, `P` pause, `Esc` close.
 - **Four bento cards**: *Cache Efficiency* (big hit %, mini-pill distribution of the last 12 calls, three SVG rings — prefix

@@ -265,8 +265,19 @@ def test_http_index_snapshot_health_and_404(tmp_path):
     with _live(db, tmp_path / "nomem.db") as server:
         assert server.server_address[0] == "127.0.0.1" and server.url == f"http://127.0.0.1:{server.server_address[1]}/"
         status, headers, body = _get(server.url + "api/snapshot")
-        assert status == 200 and headers["Content-Type"].startswith("application/json") and headers["Cache-Control"] == "no-store"
-        assert json.loads(body)["kpis"]["api_calls"] == 3
+        assert status == 200 and headers["Content-Type"].startswith("application/json") and headers["Cache-Control"] == "no-cache"
+        assert headers["ETag"].startswith('"') and json.loads(body)["kpis"]["api_calls"] == 3
+        # versioned snapshot: an unchanged DB answers If-None-Match with a bodiless 304; a changed DB gets a new ETag
+        import http.client, urllib.parse
+        u = urllib.parse.urlsplit(server.url)
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+        conn.request("GET", "/api/snapshot", headers={"If-None-Match": headers["ETag"]})
+        cached = conn.getresponse(); assert cached.status == 304 and cached.read() == b"" and cached.headers["ETag"] == headers["ETag"]; conn.close()
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+        conn.request("GET", "/api/snapshot", headers={"If-None-Match": '"stale"'})
+        fresh = conn.getresponse(); assert fresh.status == 200 and fresh.headers["ETag"] == headers["ETag"]; fresh.read(); conn.close()
+        with _live(db, tmp_path / "nomem.db") as again:   # same DBs, different process: the key still matches, the tag is content-derived
+            assert again.snapshot_versioned()[0] == headers["ETag"]
         status, headers, body = _get(server.url)
         assert status == 200 and headers["Content-Type"].startswith("text/html") and headers["X-Content-Type-Options"] == "nosniff"
         assert b"Cache-Aware Context" in body and b"EventSource('/api/stream?interval=" in body and b"textContent" in body
