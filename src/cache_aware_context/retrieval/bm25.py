@@ -8,7 +8,10 @@ Persistence: the index is stored in SQLite as one compact row per document (pack
 lists) rather than one row per posting — a 50k-document index stays a 50k-row table and both save and
 load are linear passes; the inverted index is rebuilt in memory on load.
 
-    idf(term)        = ln(1 + (N - df + 0.5) / (df + 0.5))            (always positive, Lucene-style)
+    idf(term)        = ln(1 + (N - df + 0.5) / (df + 0.5))            (always positive, Lucene-style; default)
+                       ln((N - df + 0.5) / (df + 0.5))                (``idf_mode="okapi"``: the classic BM25Okapi
+                       definition, negative values floored at 0.25 * average_idf — exactly what ``rank-bm25`` computes, so
+                       the differential oracle in ``tests/test_external_oracles.py`` can assert exact score parity)
     score(q, d)      = sum_t  qtf(t) * idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * |d| / avgdl))
 """
 
@@ -26,6 +29,8 @@ from .tokenizer import Tokenizer
 
 K1 = 1.5
 B = 0.75
+IDF_MODES = ("lucene", "okapi")
+OKAPI_EPSILON = 0.25   # rank-bm25 / Trotman: negative idf -> epsilon * average_idf
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS bm25_docs (
@@ -46,9 +51,12 @@ def content_hash(text: str) -> str:
 class BM25Index:
     """BM25 over tokenised documents. Incremental add / update / delete, top-k search, SQLite round-trip."""
 
-    def __init__(self, *, k1: float = K1, b: float = B, tokenizer: Tokenizer | None = None):
+    def __init__(self, *, k1: float = K1, b: float = B, tokenizer: Tokenizer | None = None, idf_mode: str = "lucene"):
+        if idf_mode not in IDF_MODES:
+            raise ValueError(f"idf_mode must be one of {IDF_MODES}, got {idf_mode!r}")
         self.k1 = float(k1)
         self.b = float(b)
+        self.idf_mode = idf_mode
         self.tokenizer = tokenizer or Tokenizer()
         self._postings: dict[str, dict[str, int]] = {}
         self._doc_terms: dict[str, dict[str, int]] = {}
@@ -58,6 +66,8 @@ class BM25Index:
         self._dirty: set[str] = set()
         self._norms: dict[str, float] = {}  # doc_id -> k1 * (1 - b + b * |d| / avgdl), rebuilt lazily
         self._norms_stale = True
+        self._idf: dict[str, float] = {}    # okapi mode only: term -> (floored) idf, rebuilt lazily
+        self._idf_stale = True
 
     # -- stats -------------------------------------------------------------------------------
 
@@ -98,6 +108,7 @@ class BM25Index:
             self._postings.setdefault(term, {})[doc_id] = tf
         self._dirty.add(doc_id)
         self._norms_stale = True
+        self._idf_stale = True
         return True
 
     def remove(self, doc_id: str) -> bool:
@@ -115,12 +126,14 @@ class BM25Index:
         self._doc_meta.pop(doc_id, None)
         self._dirty.add(doc_id)  # deletion must reach the persisted table too
         self._norms_stale = True
+        self._idf_stale = True
         return True
 
     def clear(self) -> None:
         self._postings.clear(); self._doc_terms.clear(); self._doc_len.clear()
         self._doc_hash.clear(); self._doc_meta.clear(); self._dirty.clear()
         self._norms.clear(); self._norms_stale = True
+        self._idf.clear(); self._idf_stale = True
 
     # -- scoring -----------------------------------------------------------------------------
 
@@ -133,11 +146,30 @@ class BM25Index:
             self._norms_stale = False
         return self._norms
 
+    def _okapi_idf(self) -> dict[str, float]:
+        """Classic BM25Okapi idf table (``ln((N - df + 0.5) / (df + 0.5))``, negatives floored at ``0.25 * average_idf``).
+
+        Byte-for-byte the definition ``rank-bm25.BM25Okapi`` uses, so the differential oracle can compare scores exactly.
+        """
+        if self._idf_stale:
+            n = self.n_docs
+            raw = {term: (math.log(n - len(p) + 0.5) - math.log(len(p) + 0.5)) for term, p in self._postings.items()} if n else {}
+            if raw:
+                floor = OKAPI_EPSILON * (sum(raw.values()) / len(raw))
+                raw = {term: (floor if value < 0 else value) for term, value in raw.items()}
+            self._idf = raw
+            self._idf_stale = False
+        return self._idf
+
     def idf(self, term: str) -> float:
         postings = self._postings.get(term)
         df = len(postings) if postings else 0
         n = self.n_docs
-        return math.log(1.0 + (n - df + 0.5) / (df + 0.5)) if n else 0.0
+        if not n:
+            return 0.0
+        if self.idf_mode == "okapi":
+            return self._okapi_idf().get(term, 0.0)
+        return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
     def score_document(self, doc_id: str, tf: int, term: str) -> float:
         """BM25 term score for one (term, document) pair (exposed for tests)."""
@@ -214,6 +246,7 @@ class BM25Index:
             for term, tf in terms.items():
                 self._postings.setdefault(term, {})[doc_id] = tf
         self._norms_stale = True
+        self._idf_stale = True
         return len(rows)
 
 

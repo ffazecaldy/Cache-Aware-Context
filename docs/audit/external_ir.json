@@ -1,0 +1,80 @@
+{
+  "dataset": "scifact",
+  "docs": 5183,
+  "queries": 300,
+  "embedder": "HashedNgramEmbedder",
+  "dim": 384,
+  "metrics": {
+    "bm25_lucene": {
+      "nDCG@10": 67.93,
+      "MRR@10": 64.71,
+      "Recall@10": 79.89,
+      "queries": 300
+    },
+    "bm25_okapi": {
+      "nDCG@10": 68.09,
+      "MRR@10": 64.6,
+      "Recall@10": 80.89,
+      "queries": 300
+    },
+    "rank_bm25": {
+      "nDCG@10": 68.09,
+      "MRR@10": 64.6,
+      "Recall@10": 80.89,
+      "queries": 300
+    },
+    "vector_int8": {
+      "nDCG@10": 34.74,
+      "MRR@10": 32.38,
+      "Recall@10": 45.28,
+      "queries": 300
+    },
+    "vector_float32": {
+      "nDCG@10": 34.85,
+      "MRR@10": 32.43,
+      "Recall@10": 45.61,
+      "queries": 300
+    },
+    "vector_float64": {
+      "nDCG@10": 34.85,
+      "MRR@10": 32.43,
+      "Recall@10": 45.61,
+      "queries": 300
+    },
+    "hybrid_rrf_int8": {
+      "nDCG@10": 52.73,
+      "MRR@10": 49.02,
+      "Recall@10": 66.61,
+      "queries": 300
+    },
+    "hybrid_rrf_float64": {
+      "nDCG@10": 52.69,
+      "MRR@10": 49.0,
+      "Recall@10": 66.61,
+      "queries": 300
+    },
+    "hybrid_rrf_int8_v0.25": {
+      "nDCG@10": 60.79,
+      "MRR@10": 56.2,
+      "Recall@10": 77.53,
+      "queries": 300
+    },
+    "hybrid_rrf_int8_v0.5": {
+      "nDCG@10": 56.87,
+      "MRR@10": 52.84,
+      "Recall@10": 72.28,
+      "queries": 300
+    },
+    "_agreement_top10_bm25_okapi_vs_rank_bm25": 100.0
+  },
+  "timings": {
+    "index_bm25_s": 8.02,
+    "search_bm25_lucene_ms": 1.24,
+    "search_bm25_okapi_ms": 1.16,
+    "index_rank_bm25_s": 3.92,
+    "search_rank_bm25_ms": 10.82,
+    "embed_s": 5.74,
+    "search_vector_int8_ms": 2.62
+  },
+  "note": "HashedNgramEmbedder is a lexical hashing embedder (no neural semantics): its vector numbers are the honest ceiling of the zero-dependency default, not of neural embeddings."
+}

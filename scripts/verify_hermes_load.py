@@ -328,7 +328,9 @@ def main() -> int:
         checks.check("on_pre_compress indexes user/assistant rows only", provider.counters["compressed_indexed"] == 2)
         block = provider.prefetch("knapsack suffix budget")
         checks.check("prefetch returns a formatted memory block", block.startswith(f'<memory provider="{MEMORY_NAME}">') and "[turns/sess-1/" in block, block[:120])
-        checks.check("recall_status is the real RecallStatus", isinstance(provider.recall_status(), RecallStatus) and provider.recall_status().count == 3,
+        # the embedder-aware default (bm25 for the hashed embedder, hybrid for neural ones) decides how many hits a prefetch returns
+        expected_hits = len(provider.search("knapsack suffix budget", 3))
+        checks.check("recall_status is the real RecallStatus", isinstance(provider.recall_status(), RecallStatus) and provider.recall_status().count == expected_hits and expected_hits >= 1,
                      f"count={provider.recall_status().count if provider.recall_status() else None}")
         checks.check("prefetch skips trivial prompts (host helper agrees)", provider.prefetch("thanks") == "" and is_trivial_prompt("thanks"))
         found = json.loads(provider.handle_tool_call("cache_memory_search", {"query": "reciprocal rank fusion", "k": 3}))
@@ -348,6 +350,7 @@ def main() -> int:
         checks.check("cron context skips writes", cron.counters["turns_indexed"] == 0 and cron.writes_enabled is False)
         cron.shutdown()
         provider.on_session_end([])
+        expected_mode = provider.search_mode  # read before shutdown (the engine is gone afterwards)
         provider.shutdown()
         checks.check("shutdown closes the engine", provider.engine is None)
         conn = sqlite3.connect(tmp / "memory.db")
@@ -358,8 +361,8 @@ def main() -> int:
         conn = sqlite3.connect(Path(os.environ["CACHE_AWARE_CONTEXT_DB"]))
         retrieval_events = conn.execute("SELECT mode, hits_count, top_sources_json FROM retrieval_events ORDER BY id").fetchall()
         conn.close()
-        checks.check("retrieval_events: one row per prefetch / cache_memory_search", len(retrieval_events) == 2 and all(r[0] == "hybrid" for r in retrieval_events)
-                     and retrieval_events[0][1] == 3 and retrieval_events[1][1] >= 1 and json.loads(retrieval_events[0][2])[0]["source"] == "turns", str(retrieval_events))
+        checks.check("retrieval_events: one row per prefetch / cache_memory_search", len(retrieval_events) == 2 and all(r[0] == expected_mode for r in retrieval_events)
+                     and retrieval_events[0][1] == expected_hits and retrieval_events[1][1] >= 1 and json.loads(retrieval_events[0][2])[0]["source"] == "turns", str(retrieval_events))
 
         print("\n== 4. general plugin scanner (all plugins) ==")
         try:

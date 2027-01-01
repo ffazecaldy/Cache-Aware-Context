@@ -21,6 +21,13 @@ dependencies = [
 dev = [
     "pytest>=8",
 ]
+# External independent audit ONLY (tests/test_external_oracles.py, benchmarks/bench_external_ir.py,
+# benchmarks/bench_real_replay.py). Never imported by the plugin at runtime.
+audit = [
+    "hypothesis>=6",
+    "rank-bm25>=0.2",
+    "tiktoken>=0.5",
+]
 
 [project.scripts]
 cache-aware-context = "cache_aware_context.cli:main"

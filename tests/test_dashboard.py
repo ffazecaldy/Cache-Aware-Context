@@ -141,7 +141,7 @@ def test_provider_writes_retrieval_events(tmp_path):
     provider.handle_tool_call("cache_memory_search", {"query": "immutable prefix", "k": 2})
     with TelemetryStore() as s:  # the provider's default telemetry DB = CACHE_AWARE_CONTEXT_DB (temp, autouse fixture)
         rows = s.retrieval_event_rows("sess-M")
-    assert len(rows) == 2 and rows[0]["hits_count"] == 1 and rows[1]["hits_count"] == 1 and rows[0]["mode"] == "hybrid"
+    assert len(rows) == 2 and rows[0]["hits_count"] == 1 and rows[1]["hits_count"] == 1 and rows[0]["mode"] == "bm25"   # embedder-aware default for the hashed-ngram embedder (BEIR audit: hybrid would score lower)
     assert json.loads(rows[0]["top_sources_json"])[0]["source"] == "notes" and rows[0]["latency_ms"] is not None and rows[0]["top_score"] > 0
     assert provider.counters["retrieval_events"] == 2 and block.startswith("<memory")
     provider.shutdown()

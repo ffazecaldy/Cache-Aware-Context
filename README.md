@@ -15,7 +15,7 @@ from-scratch hybrid retrieval. Zero-framework core: Python stdlib, `numpy`, `sql
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white&labelColor=1c2333)](pyproject.toml)
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes-Agent%20plugin-5865F2?logoColor=white&labelColor=1c2333)](https://github.com/NousResearch/hermes-agent)
 [![Phase 3 · prefix-stable packer](https://img.shields.io/badge/Phase-3%20·%20prefix-stable%20packer-2da44f?labelColor=1c2333)](ARCHITECTURE.md)
-[![Tests](https://img.shields.io/badge/pytest-300%20passed-2da44f?labelColor=1c2333)](tests/)
+[![Tests](https://img.shields.io/badge/pytest-308%20passed-2da44f?labelColor=1c2333)](tests/)
 [![Real loader](https://img.shields.io/badge/Hermes%20loader-91%2F91%20checks-2da44f?labelColor=1c2333)](scripts/verify_hermes_load.py)
 
 </div>
@@ -96,8 +96,8 @@ Benchmarks on the Hermes runtime (Python 3.14.9, numpy 2.5.5, dim 384, 60 querie
 
 ```bash
 cache-aware-context index "C:\path\to\repo or notes"      # chunk + index (code, markdown, text)
-cache-aware-context search "knapsack suffix budget"        # hybrid top-10 with per-source ranks
-cache-aware-context search "reciprocal rank fusion" --mode bm25 --json
+cache-aware-context search "knapsack suffix budget"        # top-10 with per-source ranks (bm25 for the hashed embedder, hybrid for neural ones)
+cache-aware-context search "reciprocal rank fusion" --mode hybrid --json
 ```
 
 ## Phase 3 — prefix-stable context packer, DAG pruning, loop guardrail
@@ -224,12 +224,31 @@ hermes config set memory.provider builtin
 | [`docs/BENCHMARKS_PHASE2.md`](docs/BENCHMARKS_PHASE2.md) | Reproducible retrieval benchmarks (build time, RAM, p50/p95, recall) |
 | [`docs/BENCHMARKS_PHASE3.md`](docs/BENCHMARKS_PHASE3.md) | Prefix-stable packing vs naive rewriting / sliding window (hit rate, cost, latency, pruned tokens, guardrail accuracy) |
 | [`docs/PHASE1_BASELINE_NOTES.md`](docs/PHASE1_BASELINE_NOTES.md) | Live-telemetry status on GLM-5.4 (z.ai populates cached tokens: ≈97 % hit on a real multi-turn chat) and the exact steps to start the baseline |
+| [`docs/EXTERNAL_AUDIT.md`](docs/EXTERNAL_AUDIT.md) | **Independent audit, no self-grading**: BM25 == `rank-bm25` to `1e-17`; knapsack == brute-force optimum (0/3 000 suboptimal after the fix); int8 vs `float64` cosine; **BEIR scifact** nDCG@10 67.9 (BM25) with 100 % top-10 agreement with the reference; `tiktoken` replay of the engine; the three defects the audit found and fixed |
 | [`AGENTS.md`](AGENTS.md) | Workspace, Git-isolation, public-repo security and zero-framework rules; test and deploy commands |
+
+## External audit (summary)
+
+Every algorithmic claim is checked against an oracle this repository did not write — see [`docs/EXTERNAL_AUDIT.md`](docs/EXTERNAL_AUDIT.md).
+
+| Claim | Oracle | Result |
+|---|---|---|
+| BM25 scores & ranking | `rank-bm25.BM25Okapi`, 300 hypothesis corpora | exact (`< 1e-5`, measured `2.8e-17`) |
+| 0/1 knapsack optimality & budget | brute force over every subset | 100 % optimal, 0 violations (was 36.4 % suboptimal before the audit) |
+| int8 quantisation | exact `float64` cosine | max error 0.0089; Recall@10 0.98–1.00 (0.82–0.91 on near-orthogonal near-ties) |
+| IR quality on human judgments | **BEIR scifact**, 5 183 docs / 300 queries | nDCG@10 **67.9** BM25 (reference 68.1, 100 % top-10 agreement); int8 34.7 vs float64 34.9 |
+| Zone A byte-for-byte stability | independent SHA-256 + `tiktoken` replay | identical every turn; one flipped byte → repack |
+
+Honest finding: with the zero-dependency `HashedNgramEmbedder` **hybrid RRF scores below BM25** (52.7 vs 67.9 nDCG@10), so the
+default mode is now embedder-aware (`bm25` for hashed, `hybrid` for neural embedders).
 
 ## Development
 
 ```bash
-.venv/Scripts/python.exe -m pytest                 # 300 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+.venv/Scripts/python.exe -m pytest                 # 308 tests — payloads shaped like the real Hermes contract + repo hygiene guard
+pip install -e .[audit] && .venv/Scripts/python.exe -m pytest tests/test_external_oracles.py   # external oracles (rank-bm25, brute force, float64)
+.venv/Scripts/python.exe benchmarks/bench_external_ir.py      # BEIR scifact with human qrels (cached outside the repo)
+.venv/Scripts/python.exe benchmarks/bench_real_replay.py      # tiktoken cl100k_base replay of the engine
 .venv/Scripts/python.exe benchmarks/bench_retrieval.py --sizes 10000,50000
 .venv/Scripts/python.exe benchmarks/bench_phase3.py --sessions 40
 # end-to-end through the REAL Hermes loaders (temp HERMES_HOME; read-only on the installation): 91/91 checks

@@ -106,9 +106,12 @@ def test_index_and_search(tmp_path, capsys, monkeypatch):
     assert main(["index", str(src), "--db", str(db)]) == 0
     out = capsys.readouterr().out
     assert "added 0" in out and "duplicates 2" in out and "hashed-ngram" in out
-    assert main(["search", "knapsack budget blocks", "--db", str(db), "--k", "1", "--json"]) == 0
+    assert main(["search", "knapsack budget blocks", "--db", str(db), "--k", "1", "--json", "--mode", "hybrid"]) == 0
     results = json.loads(capsys.readouterr().out)["results"]
     assert results[0]["path"] == "packer.py" and results[0]["ranks"] == {"bm25": 1, "vector": 1}
+    assert main(["search", "knapsack budget blocks", "--db", str(db), "--k", "1", "--json"]) == 0   # default mode: embedder-aware
+    default = json.loads(capsys.readouterr().out)
+    assert default["mode"] == "bm25" and default["results"][0]["ranks"] == {"bm25": 1}   # hashed-ngram embedder -> bm25 (BEIR-audited default)
     assert main(["search", "reciprocal rank fusion", "--db", str(db), "--mode", "bm25"]) == 0
     text = capsys.readouterr().out
     assert "notes.md:" in text and "[bm25#1]" in text and "vector#" not in text  # bm25-only: no vector ranking computed

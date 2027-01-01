@@ -26,7 +26,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -64,12 +64,13 @@ def _function_of(call: Mapping[str, Any]) -> Mapping[str, Any]:
     return function if isinstance(function, Mapping) else call
 
 
-def _message_cost(message: Mapping[str, Any]) -> int:
-    cost = estimate_tokens(_content_text(message.get("content")))
+def _message_cost(message: Mapping[str, Any], count: Callable[[str], int] = estimate_tokens) -> int:
+    """Token cost of one message under ``count`` (default: the deterministic ~4 chars/token heuristic)."""
+    cost = count(_content_text(message.get("content")))
     for call in message.get("tool_calls") or ():
         if isinstance(call, Mapping):
             function = _function_of(call)
-            cost += estimate_tokens(str(function.get("name", ""))) + estimate_tokens(str(function.get("arguments", ""))) + 4
+            cost += count(str(function.get("name", ""))) + count(str(function.get("arguments", ""))) + 4
     return cost
 
 
@@ -111,8 +112,11 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
     def __init__(self, db_path: str | None = None, *, store: TelemetryStore | None = None,
                  guardrail_config: GuardrailConfig | None = None, hybrid: Any = None,
                  reserve_tokens: int = DEFAULT_RESERVE_TOKENS, guard_window: int = DEFAULT_GUARD_WINDOW, min_run: int = 2,
-                 repack_target: float = DEFAULT_REPACK_TARGET):
+                 repack_target: float = DEFAULT_REPACK_TARGET, token_counter: Callable[[str], int] | None = None):
         super().__init__(db_path, store=store)
+        # pluggable token cost model: the production engine uses the ~4 chars/token heuristic (zero dependencies, fast);
+        # the external audit injects an exact BPE counter (tiktoken cl100k_base) to measure the real drift
+        self._count: Callable[[str], int] = token_counter or estimate_tokens
         self._guardrail = LoopGuardrail(guardrail_config)
         self._hybrid = hybrid
         self._reserve_tokens = int(reserve_tokens)
@@ -157,7 +161,11 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
     def _zone_a(self, request: Sequence[Mapping[str, Any]]) -> list[Block]:
         end = _prefix_end(request)
         return [Block(block_id=f"zone-a:{i}:{_message_key(request[i])}", text=_content_text(request[i].get("content")),
-                      pinned=True, order=i, kind="system") for i in range(end)]
+                      token_cost=self._count(_content_text(request[i].get("content"))), pinned=True, order=i, kind="system")
+                for i in range(end)]
+
+    def _message_cost(self, message: Mapping[str, Any]) -> int:
+        return _message_cost(message, self._count)
 
     def _sync_prefix(self, request: Sequence[Mapping[str, Any]]) -> str:
         """Lock Zone A on first use; controlled reset when the host changed the system head. Returns the fingerprint."""
@@ -277,7 +285,7 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
                 text = getattr(chunk, "text", "") or ""
                 if text:
                     blocks.append(Block(block_id=f"retrieved:{getattr(chunk, 'path', '?')}:{getattr(chunk, 'start_line', 0)}", text=text,
-                                        utility=0.3 + min(float(getattr(hit, "score", 1.0) or 1.0), 1.0), order=-1, kind="retrieved"))
+                                        token_cost=self._count(text), utility=0.3 + min(float(getattr(hit, "score", 1.0) or 1.0), 1.0), order=-1, kind="retrieved"))
             return blocks
         except Exception as exc:  # retrieval is optional and must never break the request
             logger.debug("cache-aware-context: hybrid retrieval skipped: %s", exc)
@@ -294,7 +302,7 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
             prefix_len = len(self._prefix.blocks)
             dynamic = list(enumerate(request_messages))[prefix_len:]
             if not dynamic:
-                self._frame.update(prefix_tokens=sum(_message_cost(request_messages[i]) for i in range(prefix_len)))
+                self._frame.update(prefix_tokens=sum(self._message_cost(request_messages[i]) for i in range(prefix_len)))
                 return None
             lessons_before = len(self._dag.lessons)
             self._feed_dag(dynamic)
@@ -318,11 +326,11 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
                 utility = KIND_WEIGHT.get(role, 0.5) * (position + 1) / n
                 if str(message.get("tool_call_id") or "") in pruned_call_ids:
                     utility = 0.0
-                blocks.append(Block(block_id=f"{original_index}:{_message_key(message)}", token_cost=_message_cost(message),
+                blocks.append(Block(block_id=f"{original_index}:{_message_key(message)}", token_cost=self._message_cost(message),
                                     utility=utility, pinned=pinned, order=position, kind=role))
 
             retrieved = self._retrieved_blocks(dynamic[-1][1])
-            prefix_tokens = sum(_message_cost(request_messages[i]) for i in range(prefix_len))
+            prefix_tokens = sum(self._message_cost(request_messages[i]) for i in range(prefix_len))
             dynamic_tokens = sum(b.token_cost for b in blocks)
             retrieved_tokens = sum(b.token_cost for b in retrieved)
             self._frame["prefix_tokens"] = prefix_tokens
@@ -389,9 +397,9 @@ class CacheAwareContextEngine(CacheAwareTelemetryEngine):
                 self._frame["suffix_tokens"] = dynamic_tokens + retrieved_tokens
                 return None
             latency_ms = (time.perf_counter() - started) * 1000.0
-            self._frame.update(suffix_tokens=sum(_message_cost(m) for m in output[prefix_len:]), selected_blocks=len(output) - prefix_len)
+            self._frame.update(suffix_tokens=sum(self._message_cost(m) for m in output[prefix_len:]), selected_blocks=len(output) - prefix_len)
             if layout_changed or pruned_call_ids or picked_retrieved or decision.triggered or self._packs == 0:
-                self._record(fingerprint, prefix_tokens, sum(_message_cost(m) for m in output[prefix_len:]), budget,
+                self._record(fingerprint, prefix_tokens, sum(self._message_cost(m) for m in output[prefix_len:]), budget,
                              len(output) - prefix_len, len(self._layout),
                              self._method(bool(pruned_call_ids), selection if layout_changed else None, picked_retrieved),
                              decision, latency_ms)

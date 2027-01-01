@@ -289,7 +289,7 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
                 k = max(1, min(int(args.get("k") or 5), 20))
                 started = time.perf_counter()
                 hits = self.search(query, k)
-                self._log_retrieval(query, "hybrid", hits, started)
+                self._log_retrieval(query, self.search_mode, hits, started)
                 return json.dumps({"success": True, "query": query, "count": len(hits), "results": [
                     {"path": h.chunk.path, "lines": [h.chunk.start_line, h.chunk.end_line], "score": round(h.score, 6),
                      "ranks": h.ranks, "text": _excerpt(h.chunk.text, 600)} for h in hits]})
@@ -311,13 +311,19 @@ class CacheAwareMemoryProvider(_Base):  # type: ignore[misc,valid-type]
         with self._lock:
             return self._engine.search(query, k) if self._engine is not None and query.strip() else []
 
+    @property
+    def search_mode(self) -> str:
+        """Mode the last searches ran in — the engine's embedder-aware default (bm25 for lexical hashing, hybrid for neural)."""
+        with self._lock:
+            return self._engine.default_mode if self._engine is not None else "hybrid"
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Formatted recall context for the upcoming turn; "" for trivial prompts or nothing found."""
         if is_trivial_prompt(query):
             return ""
         started = time.perf_counter()
         hits = self.search(query, PREFETCH_HITS)
-        self._log_retrieval(query, "hybrid", hits, started)
+        self._log_retrieval(query, self.search_mode, hits, started)
         with self._lock:
             self.counters["prefetches"] += 1
             self.counters["prefetch_hits"] += len(hits)

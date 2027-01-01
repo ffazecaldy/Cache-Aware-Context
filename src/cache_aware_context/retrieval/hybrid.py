@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS engine_meta (key TEXT PRIMARY KEY, value TEXT NOT NUL
 MODES = ("hybrid", "bm25", "vector")
 
 
+def recommended_mode(embedder: Any) -> str:
+    """Evidence-based default search mode for an embedder (docs/EXTERNAL_AUDIT.md, BEIR scifact, human qrels).
+
+    ``HashedNgramEmbedder`` is lexical hashing — no neural semantics — so fusing it with BM25 *lowers* quality
+    (nDCG@10 52.7 vs 67.9 for BM25 alone): the honest default there is ``bm25``. Real neural embedders (Ollama /
+    OpenAI-compatible) keep ``hybrid``.
+    """
+    return "bm25" if isinstance(embedder, HashedNgramEmbedder) or getattr(embedder, "name", "") == "hashed-ngram" else "hybrid"
+
+
 def rrf_fuse(rankings: Mapping[str, Sequence[str]], *, k: int = RRF_K, weights: Mapping[str, float] | None = None) -> list[tuple[str, float]]:
     """Fuse named rankings (ordered doc-id lists) with weighted RRF; ties broken by doc_id."""
     scores: dict[str, float] = {}
@@ -128,6 +138,7 @@ class HybridEngine:
         self.chunker = chunker or Chunker()
         self.tokenizer = tokenizer or Tokenizer()
         self.embedder = embedder or HashedNgramEmbedder()
+        self.default_mode = recommended_mode(self.embedder)
         self.bm25 = BM25Index(tokenizer=self.tokenizer)
         self.vector = Int8VectorIndex(self.embedder.dim)
         self.rrf_k = int(rrf_k)
@@ -183,7 +194,8 @@ class HybridEngine:
         with self._lock:
             return {"db": str(self.db_path), "chunks": len(self._chunks), "bm25_docs": self.bm25.n_docs,
                     "vectors": len(self.vector), "dim": self.vector.dim, "embedder": self.embedder.name,
-                    "int8_bytes": self.vector.memory_bytes(), "float32_equiv_bytes": self.vector.float32_bytes()}
+                    "int8_bytes": self.vector.memory_bytes(), "float32_equiv_bytes": self.vector.float32_bytes(),
+            "default_mode": self.default_mode}
 
     def get(self, doc_id: str) -> Chunk | None:
         return self._chunks.get(doc_id)
@@ -286,7 +298,8 @@ class HybridEngine:
 
     # -- search ---------------------------------------------------------------------------------
 
-    def search(self, query: str, k: int = 10, *, mode: str = "hybrid", candidates: int | None = None) -> list[SearchHit]:
+    def search(self, query: str, k: int = 10, *, mode: str | None = None, candidates: int | None = None) -> list[SearchHit]:
+        mode = mode or self.default_mode   # embedder-aware default: bm25 for lexical hashing, hybrid for neural embedders
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
         if k <= 0 or not query.strip():

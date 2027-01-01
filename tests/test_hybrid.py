@@ -10,7 +10,7 @@ import pytest
 from cache_aware_context.retrieval.chunker import Chunker, content_hash
 from cache_aware_context.retrieval.embedder import HashedNgramEmbedder
 from cache_aware_context.retrieval.hybrid import (
-    AddResult, HybridEngine, SearchHit, format_hits, hits_to_json, recency_decay, rrf_fuse,
+    AddResult, HybridEngine, SearchHit, format_hits, hits_to_json, recency_decay, recommended_mode, rrf_fuse,
 )
 
 TEXTS = {
@@ -61,7 +61,8 @@ def test_add_dedupe_and_search(tmp_path):
         assert len(result.doc_ids) == 2
         stats = engine.stats()
         assert stats["chunks"] == stats["bm25_docs"] == stats["vectors"] == 2 and stats["embedder"] == "hashed-ngram"
-        hits = engine.search("knapsack budget blocks", 5)
+        assert engine.default_mode == "bm25" and engine.search("knapsack budget blocks", 5)[0].ranks == {"bm25": 1}  # hashed embedder -> bm25
+        hits = engine.search("knapsack budget blocks", 5, mode="hybrid")
         assert hits[0].chunk.path == "a.md" and hits[0].ranks == {"bm25": 1, "vector": 1}
         assert hits[0].recency_factor is None and isinstance(hits[0], SearchHit)
         assert all(h.chunk.path != "d.md" for h in hits)  # duplicate content never indexed
@@ -76,8 +77,9 @@ def test_search_modes(tmp_path):
         assert engine.search("zephyr quixotic", 3, mode="bm25")[0].chunk.path == "lex.md"
         assert engine.search("zephyr quixotic", 3, mode="vector")[0].chunk.path == "lex.md"
         assert engine.search("zephyr quixotic", 1, mode="vector") == engine.search("zephyr quixotic", 1, mode="vector")
-        hybrid = engine.search("zephyr quixotic", 3)
+        hybrid = engine.search("zephyr quixotic", 3, mode="hybrid")
         assert hybrid[0].ranks == {"bm25": 1, "vector": 1}
+        assert recommended_mode(HashedNgramEmbedder()) == "bm25" and recommended_mode(type("Neural", (), {"name": "nomic-embed-text"})()) == "hybrid"
         with pytest.raises(ValueError):
             engine.search("x", mode="fuzzy")
         assert engine.search("   ", 3) == [] and engine.search("x", 0) == []
@@ -140,7 +142,7 @@ def test_index_path_file_and_directory(tmp_path):
 def test_formatting_helpers(tmp_path):
     with _engine(tmp_path) as engine:
         engine.add_text(TEXTS["a"], path="a.md")
-        hits = engine.search("knapsack", 1)
+        hits = engine.search("knapsack", 1, mode="hybrid")
         text = format_hits(hits)
         assert "a.md:1-" in text and "bm25#1" in text and "vector#1" in text
         payload = json.loads(hits_to_json(hits))

@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("query", help='query text, e.g. "knapsack budget"')
     p_search.add_argument("--db", help=f"memory DB path (default: {default_memory_db_path()})")
     p_search.add_argument("--k", type=int, default=10, help="max results (default 10)")
-    p_search.add_argument("--mode", choices=("hybrid", "bm25", "vector"), default="hybrid")
+    p_search.add_argument("--mode", choices=("hybrid", "bm25", "vector"), default=None, help="default: bm25 for the hashed embedder, hybrid for neural embedders")
     p_search.add_argument("--json", action="store_true", help="machine-readable output")
 
     p_deploy = sub.add_parser("deploy", help="install the plugins into $HERMES_HOME/plugins")
@@ -243,12 +243,13 @@ def cmd_search(args: argparse.Namespace) -> int:
         print(f"No memory index yet at {path}. Build one with: cache-aware-context index <path>", file=sys.stderr)
         return 2
     with _memory_engine(args.db) as engine:
-        hits = engine.search(args.query, args.k, mode=args.mode)
+        mode = args.mode or engine.default_mode   # embedder-aware default: bm25 for lexical hashing, hybrid for neural
+        hits = engine.search(args.query, args.k, mode=mode)
         stats = engine.stats()
     if args.json:
-        print(json.dumps({"query": args.query, "mode": args.mode, "chunks": stats["chunks"], "results": [h.to_dict() for h in hits]}, indent=2, ensure_ascii=False))
+        print(json.dumps({"query": args.query, "mode": mode, "default_mode": engine.default_mode, "chunks": stats["chunks"], "results": [h.to_dict() for h in hits]}, indent=2, ensure_ascii=False))
         return 0
-    print(f"{len(hits)} hit(s) for {args.query!r}  [{args.mode} · {stats['chunks']} chunks · {stats['embedder']}]")
+    print(f"{len(hits)} hit(s) for {args.query!r}  [{mode} · {stats['chunks']} chunks · {stats['embedder']}]")
     print(format_hits(hits) if hits else "(no results)")
     return 0
 

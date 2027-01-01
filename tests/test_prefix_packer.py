@@ -25,8 +25,9 @@ def test_knapsack_matches_brute_force(seed):
     selection = knapsack_select(items, budget)
     assert selection.method in ("dp", "all_fit")
     assert sum(b.token_cost for b in selection.selected) <= budget
-    if selection.method == "dp":  # only the DP case is compared (all_fit beats the quantum-discretised reference)
-        assert sum(b.utility for b in selection.selected) == pytest.approx(brute_force_utility(items, budget))
+    if selection.method == "dp":  # small tables run the DP on real costs (quantum 1): the exact real-cost optimum
+        assert selection.quantum == 1
+        assert sum(b.utility for b in selection.selected) == pytest.approx(brute_force_utility(items, budget, quantum=1))
 
 
 def test_knapsack_never_exceeds_budget_with_non_quantum_costs():
@@ -40,11 +41,15 @@ def test_knapsack_never_exceeds_budget_with_non_quantum_costs():
 def test_budget_boundary_and_determinism():
     items = [block(0, 100, 2.0), block(1, 100, 1.0), block(2, 100, 3.0)]
     first = knapsack_select(items, 200)
-    # costs round UP to 32-token quanta: 100 -> 128, so a 200-token budget (6 quanta) holds exactly one item
-    assert first.selected_ids == ("b2",) and first.dropped_ids == ("b0", "b1") and first.total_cost == 100 and first.method == "dp"
-    assert knapsack_select(list(reversed(items)), 200).selected_ids == ("b2",)  # input order irrelevant
-    assert knapsack_select(items, 223).selected_ids == ("b2",)  # same capacity in quanta -> identical, deterministic
-    two = knapsack_select(items, 256)  # 8 quanta: two items fit, the two most valuable win
+    # small table -> the DP runs on real costs (quantum 1): exactly two items fit and the two most valuable win
+    assert first.selected_ids == ("b0", "b2") and first.dropped_ids == ("b1",) and first.total_cost == 200 and first.method == "dp" and first.quantum == 1
+    assert knapsack_select(list(reversed(items)), 200).selected_ids == ("b0", "b2")  # input order irrelevant
+    assert knapsack_select(items, 223).selected_ids == ("b0", "b2")  # deterministic for the same capacity
+    assert knapsack_select(items, 100).selected_ids == ("b2",)        # exactly one item fits: the most valuable
+    # an explicit coarse quantum keeps the conservative behaviour: 100 -> 4 quanta (128), a 200 budget is 6 quanta -> one item
+    coarse = knapsack_select(items, 200, quantum=32)
+    assert coarse.selected_ids == ("b2",) and coarse.total_cost == 100 and coarse.quantum == 32
+    two = knapsack_select(items, 256)
     assert two.selected_ids == ("b0", "b2") and two.total_cost == 200
     everything = knapsack_select(items, 300)
     assert everything.method == "all_fit" and everything.total_cost == 300 and everything.dropped == ()
@@ -65,7 +70,7 @@ def test_greedy_fallback_when_dp_table_too_large(monkeypatch):
     import cache_aware_context.packer.prefix_packer as module
     monkeypatch.setattr(module, "DP_CELL_LIMIT", 10)
     items = [block(i, 40 + i * 7, 1.0 + i * 0.1) for i in range(12)]
-    selection = knapsack_select(items, 400)
+    selection = knapsack_select(items, 400, quantum=1)  # 12 x 400 cells > the patched limit -> density greedy
     assert selection.method == "greedy" and selection.total_cost <= 400 and selection.selected
     assert DP_CELL_LIMIT == 2_000_000  # the real constant is untouched (monkeypatch only)
 

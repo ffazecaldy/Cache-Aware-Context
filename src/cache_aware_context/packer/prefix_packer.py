@@ -58,6 +58,7 @@ class Selection:
     budget: int
     total_cost: int
     method: str  # "all_fit" | "pinned_only" | "dp" | "greedy"
+    quantum: int = 1  # token granularity the DP used (1 = exact real-cost optimum)
 
     @property
     def selected_ids(self) -> tuple[str, ...]:
@@ -109,13 +110,15 @@ def _greedy_pick(free: Sequence[Block], costs_q: Sequence[int], capacity: int) -
     return chosen
 
 
-def knapsack_select(blocks: Iterable[Block], budget: int, *, quantum: int = QUANTUM) -> Selection:
+def knapsack_select(blocks: Iterable[Block], budget: int, *, quantum: int | None = None) -> Selection:
     """Pick the highest-utility subset of ``blocks`` whose real token cost is <= ``budget``.
 
     Pinned blocks are always selected (pins override the budget). Free blocks are solved exactly by DP
-    over costs rounded *up* to ``quantum`` multiples, so the selection never exceeds the budget; when
-    ``items * capacity_quanta`` exceeds ``DP_CELL_LIMIT`` the density greedy is used. Output is in
-    chronological order. Deterministic for identical inputs.
+    over costs rounded *up* to ``quantum`` multiples, so the selection never exceeds the budget. ``quantum`` is
+    adaptive by default: the DP runs on **real token costs** (``quantum = 1``, exact optimum) whenever the table
+    stays within ``DP_CELL_LIMIT`` cells and coarsens only for huge windows (the external audit showed a fixed
+    32-token quantum dropped up to a whole small budget: ``remaining // 32 == 0`` quanta). When even the coarse
+    table would be too large the density greedy is used. Output is in chronological order, deterministic.
     """
     items = _ordered(blocks)
     budget = max(0, int(budget))
@@ -128,18 +131,22 @@ def knapsack_select(blocks: Iterable[Block], budget: int, *, quantum: int = QUAN
     if pinned_cost + free_cost <= budget:
         return Selection(tuple(items), (), budget, pinned_cost + free_cost, "all_fit")
     remaining = max(0, budget - pinned_cost)
+    quantum = int(quantum) if quantum else max(1, math.ceil(len(free) * remaining / DP_CELL_LIMIT)) if remaining else 1
     capacity = remaining // quantum
-    if capacity == 0:
-        return Selection(tuple(pinned), tuple(free), budget, pinned_cost, "pinned_only")
-    costs_q = [max(1, math.ceil(b.token_cost / quantum)) for b in free]
+    # DP on exact quanta: a zero-cost block is free (weight 0) — charging it 1 quantum was a real optimality loss on
+    # tight budgets found by the brute-force oracle (with capacity 0 only the free blocks can still be taken).
+    # The greedy needs a positive weight for its density ratio.
+    costs_q = [math.ceil(b.token_cost / quantum) for b in free]
     if len(free) * capacity <= DP_CELL_LIMIT:
         method, chosen = "dp", _dp_pick(free, costs_q, capacity)
     else:
-        method, chosen = "greedy", _greedy_pick(free, costs_q, capacity)
+        method, chosen = "greedy", _greedy_pick(free, [max(1, w) for w in costs_q], capacity)
+    if capacity == 0:
+        method = "pinned_only" if not chosen else method
     chosen_ids = {b.block_id for b in chosen}
     selected = _ordered(pinned + chosen)
     dropped = [b for b in items if not b.pinned and b.block_id not in chosen_ids]
-    return Selection(tuple(selected), tuple(dropped), budget, sum(b.token_cost for b in selected), method)
+    return Selection(tuple(selected), tuple(dropped), budget, sum(b.token_cost for b in selected), method, quantum)
 
 
 def brute_force_utility(blocks: Iterable[Block], budget: int, *, quantum: int = QUANTUM) -> float:
@@ -151,7 +158,7 @@ def brute_force_utility(blocks: Iterable[Block], budget: int, *, quantum: int = 
     pinned_cost = sum(b.token_cost for b in items if b.pinned)
     free = [b for b in items if not b.pinned]
     capacity = max(0, budget - pinned_cost) // quantum
-    costs_q = [max(1, math.ceil(b.token_cost / quantum)) for b in free]
+    costs_q = [math.ceil(b.token_cost / quantum) for b in free]   # zero-cost blocks are free, as in the DP
     best = 0.0
     for mask in range(1 << len(free)):
         cost = sum(costs_q[i] for i in range(len(free)) if mask >> i & 1)
